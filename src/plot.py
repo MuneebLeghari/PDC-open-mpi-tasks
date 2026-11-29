@@ -63,13 +63,10 @@ def _label(n: int) -> str:
     return f"n = 10^{len(str(n)) - 1}"
 
 
-def _series(ax, data, key, end_labels=True):
+def _series(ax, data, key):
     for i, (n, d) in enumerate(data.items()):
         ax.plot(d["p"], d[key], color=COLORS[i], marker=MARKERS[i], markersize=7,
                 linewidth=2, markeredgecolor="white", markeredgewidth=1.5, label=_label(n))
-        if end_labels:   # direct label at the end of each line
-            ax.annotate(_label(n), (d["p"][-1], d[key][-1]), xytext=(6, 0),
-                        textcoords="offset points", va="center", fontsize=8, color=INK)
     ps = sorted({p for d in data.values() for p in d["p"]})
     ax.set_xscale("log", base=2)
     ax.set_xticks(ps)
@@ -78,12 +75,31 @@ def _series(ax, data, key, end_labels=True):
     ax.set_xlabel("Number of processes p (workers)")
 
 
+def _end_labels(ax, data, key, min_gap_px=13):
+    """Direct-label each line at its right end. Labels that would overlap are
+    pushed apart vertically (in screen pixels). Call this after the limits are set."""
+    ax.figure.canvas.draw()
+    pts = []
+    for n, d in data.items():
+        x, y = d["p"][-1], d[key][-1]
+        pts.append([ax.transData.transform((x, y))[1], x, y, _label(n)])
+    pts.sort()
+    for k in range(1, len(pts)):
+        if pts[k][0] - pts[k - 1][0] < min_gap_px:
+            pts[k][0] = pts[k - 1][0] + min_gap_px
+    for ypix, x, y, text in pts:
+        y0 = ax.transData.transform((x, y))[1]
+        ax.annotate(text, (x, y), xytext=(7, ypix - y0), textcoords="offset points",
+                    va="center", fontsize=8, color=INK)
+
+
 def plot_time(ax, data):
     _series(ax, data, "T_P_sec")
     ax.set_yscale("log")
     ax.set_ylabel("Parallel execution time T_P (seconds, log scale)")
     ax.set_title("Execution time vs. p")
-    ax.legend(loc="upper right", title="Problem size")
+    ax.legend(loc="center", bbox_to_anchor=(0.5, 0.66), ncol=3, title="Problem size")
+    _end_labels(ax, data, "T_P_sec")
 
 
 def plot_speedup(ax, data):
@@ -94,6 +110,7 @@ def plot_speedup(ax, data):
     ax.set_title("Speedup vs. p")
     ax.set_ylim(0, max(ps) * 1.05)
     ax.legend(loc="upper left", title="Problem size")
+    _end_labels(ax, data, "speedup")
 
 
 def plot_eff(ax, data):
@@ -104,6 +121,7 @@ def plot_eff(ax, data):
     ax.set_title("Efficiency vs. p")
     ax.set_ylim(0, 1.15)
     ax.legend(loc="lower left", title="Problem size")
+    _end_labels(ax, data, "efficiency")
 
 
 def plot_overhead(ax, data):
@@ -112,6 +130,7 @@ def plot_overhead(ax, data):
     ax.set_ylabel("Total overhead T_o = p*T_P - T_S (seconds)")
     ax.set_title("Total overhead T_o vs. p")
     ax.legend(loc="upper left", title="Problem size")
+    _end_labels(ax, data, "overhead_sec")
 
 
 PLOTS = [
