@@ -1,0 +1,8 @@
+$ mpirun -np 1 ./program2A_scatter_reduce 
+Process 0: chunk [1 .. 1000000], local sum = 500000500000
+----------------------------------------------
+p = 1, N = 1000000, chunk size = 1000000
+Global sum (MPI_Reduce) = 500000500000
+Expected N*(N+1)/2      = 500000500000
+Verification: PASS
+Elapsed parallel time (Scatter+compute+Reduce) = 0.004793 s

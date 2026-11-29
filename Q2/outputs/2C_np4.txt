@@ -1,0 +1,10 @@
+$ mpirun -np 4 ./program2C_matvec 
+Process 0: computed rows 0..1 -> [168, 204]
+Process 1: computed rows 2..3 -> [240, 276]
+Process 2: computed rows 4..5 -> [312, 348]
+Process 3: computed rows 6..7 -> [384, 420]
+-------------------------------------------
+p = 4, M = 8, rows per process = 2
+Parallel y = [168, 204, 240, 276, 312, 348, 384, 420]
+Serial   y = [168, 204, 240, 276, 312, 348, 384, 420]
+Verification (parallel == serial): PASS

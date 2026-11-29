@@ -1,0 +1,8 @@
+$ mpirun -np 4 ./program2B_prime_counter 2 100000
+Range [2, 100000], p = 4, chunk = 25000
+  Process 0: sub-range [2, 25001] -> local prime count = 2762
+  Process 1: sub-range [25002, 50001] -> local prime count = 2371
+  Process 2: sub-range [50002, 75001] -> local prime count = 2260
+  Process 3: sub-range [75002, 100000] -> local prime count = 2199
+Total primes between 2 and 100000: 9592
+Verification against known pi(100000) = 9592: PASS
