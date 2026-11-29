@@ -1,0 +1,5 @@
+$ mpirun -np 3 ./program1C_alltoall
+Process 0 recv_buf = [0, 10, 20]   expected [0, 10, 20]  -> PASS
+Process 1 recv_buf = [1, 11, 21]   expected [1, 11, 21]  -> PASS
+Process 2 recv_buf = [2, 12, 22]   expected [2, 12, 22]  -> PASS
+Verification (recv_buf[i] == i*10 + j on every process j): ALL PASS

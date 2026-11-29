@@ -1,0 +1,2 @@
+p=4: blocking and non-blocking outputs are IDENTICAL (after sorting lines)
+p=6: blocking and non-blocking outputs are IDENTICAL (after sorting lines)
