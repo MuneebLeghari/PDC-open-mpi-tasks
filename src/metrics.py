@@ -151,44 +151,63 @@ def _linfit(xs, ys):
     return my - b * mx, b
 
 
-def isoefficiency(t_s: dict, t_p: dict, target: float = TARGET_E) -> str:
-    """Estimate the smallest n that keeps E >= target for each p > 1.
+def _n_for_target(points, target):
+    """Interpolate E(n) linearly in log10(n) to find the smallest measured-range n
+    with E >= target. points = [(n, E), ...] sorted by n. Returns n or None."""
+    if points[0][1] >= target:
+        return points[0][0], "already met at the smallest measured n"
+    for (n1, e1), (n2, e2) in zip(points, points[1:]):
+        if e1 < target <= e2:
+            l1, l2 = math.log10(n1), math.log10(n2)
+            return 10 ** (l1 + (target - e1) * (l2 - l1) / (e2 - e1)), "interpolated"
+    return None, ""
 
-    Model:  W(n) = T_S(n) ~= w * n         (useful work, linear in n)
-            T_o(n, p) ~= c0(p) + c1(p) * n (fixed + size-proportional overhead)
-    From E = 1 / (1 + T_o / W):
-            E >= target  <=>  W >= K * T_o,   K = target / (1 - target) = 1.5
-            <=>  n >= K*c0 / (w - K*c1)       (only if w > K*c1)
-    If w <= K*c1, the size-proportional overhead alone is too large and no n
-    reaches the target at that p.
+
+def isoefficiency(t_s: dict, t_p: dict, target: float = TARGET_E) -> str:
+    """Estimate the problem size n needed to keep E >= target as p doubles.
+
+    Model (least squares over the measured n):
+        T_S(n)    = w * n                  (serial work, linear in n)
+        T_P(n, p) = a_p + b_p * n          (fixed parallel cost + per-sample cost)
+    so  E(n, p) = w*n / (p * (a_p + b_p*n)).
+    * The best efficiency for any n is E_inf(p) = w / (p * b_p). If
+      E_inf < target, no problem size can reach the target at that p: the
+      per-sample cost itself no longer drops as 1/p (hardware-bound).
+    * Otherwise E >= target  <=>  n >= target*p*a_p / (w - target*p*b_p).
+      If a_p <= 0 the fixed cost is lost in the noise, and the measured E
+      curve (interpolated in log n) is used instead.
     """
-    K = target / (1.0 - target)
     ns = sorted(t_s)
-    _, w = _linfit(ns, [t_s[n] for n in ns])          # seconds per sample
+    _, w = _linfit(ns, [t_s[n] for n in ns])          # seconds per sample (serial)
     procs = sorted({p for (_, p) in t_p if p > 1})
-    out = [f"Bonus - isoefficiency estimate (keep E >= {target}):",
-           f"  model: T_S(n) = {w:.3e}*n s;  T_o(n,p) = c0(p) + c1(p)*n;  need T_S >= {K:.1f}*T_o"]
+    out = [f"Bonus - isoefficiency estimate (problem size n needed to keep E >= {target}):",
+           f"  model: T_S(n) = {w:.3e}*n s,  T_P(n,p) = a_p + b_p*n,  E_inf(p) = w/(p*b_p)"]
     prev = None
     for p in procs:
         pts = [n for n in ns if (n, p) in t_p]
-        to = [p * t_p[(n, p)] - t_s[n] for n in pts]
-        c0, c1 = _linfit(pts, to)
-        c0 = max(c0, 0.0)
-        if w - K * c1 <= 0:
-            msg = "not reachable for any n (size-proportional overhead too large)"
+        a, b = _linfit(pts, [t_p[(n, p)] for n in pts])
+        e_inf = w / (p * b) if b > 0 else float("inf")
+        meas = [(n, t_s[n] / (p * t_p[(n, p)])) for n in pts]
+        if e_inf < target:
+            msg = (f"NOT reachable for any n: E_inf = {e_inf:.2f} < {target} "
+                   f"(p exceeds what the hardware can run in parallel)")
             n_min = None
         else:
-            n_min = K * c0 / (w - K * c1)
-            n_min = max(n_min, 1.0)
-            msg = f"n >= {n_min:,.0f}  (~{n_min:.2e})"
-        growth = ""
-        if prev and n_min:
-            growth = f"   [x{n_min / prev:.1f} vs p={p // 2}]"
-        out.append(f"  p = {p}: c0 = {c0:.4f}s, c1 = {c1:.3e}s/sample -> {msg}{growth}")
+            if a > 0:
+                n_min = target * p * a / (w - target * p * b)
+                how = "model"
+            else:
+                n_min, how = _n_for_target(meas, target)
+                n_min = n_min if n_min is not None else float("nan")
+            msg = f"n >= {n_min:.2e} ({how}); E_inf = {e_inf:.2f}"
+        growth = f"   [x{n_min / prev:.1f} vs p={p // 2}]" if (prev and n_min) else ""
+        out.append(f"  p = {p}: a_p = {a:+.4f}s, b_p = {b:.3e}s/sample -> {msg}{growth}")
         prev = n_min
-    out.append("  Interpretation: as p doubles, the fixed overhead c0 (dispatch, IPC, sync) grows,")
-    out.append("  so n must grow at least in proportion to it (isoefficiency). Where c1 is large")
-    out.append("  (p above the physical core count) adding work alone cannot restore E >= 0.6.")
+    out.append("  Theory: for this embarrassingly parallel workload T_o grows ~linearly in p")
+    out.append("  (one dispatch + one result per worker), so on hardware with >= p real cores the")
+    out.append("  isoefficiency function is W = Theta(p): n must roughly DOUBLE each time p doubles.")
+    out.append("  On this 2-core/4-thread CPU, p >= 4 shares 2 physical cores, so b_p stops")
+    out.append("  shrinking and E >= 0.6 cannot be held at any n; more cores are needed, not more work.")
     return "\n".join(out)
 
 
