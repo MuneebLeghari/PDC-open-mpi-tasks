@@ -1,0 +1,1534 @@
+<!doctype html><html><head><meta charset="utf-8"><title>PDC Assignment 4 - 23F-0663</title>
+<style>
+ @page { size: A4; margin: 16mm 14mm; }
+ body { font-family: Calibri, 'Segoe UI', Arial, sans-serif; font-size: 11pt; color:#222; line-height:1.4; }
+ h1 { font-size: 20pt; margin: 0 0 8px; } h2 { font-size: 16pt; border-bottom: 2px solid #257de0; padding-bottom:3px; margin-top: 26px; page-break-before: always; }
+ h3 { font-size: 13pt; margin-top: 20px; color:#1757ac; } h4 { font-size: 11pt; margin: 12px 0 4px; }
+ h5 { font-size: 11pt; }
+ .cover { border: 1px solid #ccc; padding: 14px 18px; border-radius: 6px; }
+ .gh { font-size: 12pt; background:#eef5fd; padding:6px 10px; border-radius:4px; }
+ pre { white-space: pre-wrap; word-break: break-word; }
+ pre.code { font-family: Consolas, monospace; font-size: 8pt; background:#f6f8fa; border:1px solid #e1e4e8; padding:8px; border-radius:4px; }
+ pre.term { font-family: Consolas, monospace; font-size: 8pt; background:#1e1e1e; color:#ddd; padding:8px; border-radius:4px; }
+ pre.tbl { font-family: Consolas, monospace; font-size: 8pt; margin:0; }
+ code { font-family: Consolas, monospace; font-size: 9.5pt; background:#f2f2f2; padding:0 3px; }
+ img { display:block; margin: 6px auto 12px; page-break-inside: avoid; }
+ table.md { border-collapse: collapse; margin: 6px 0 12px; font-size: 10pt; }
+ table.md th, table.md td { border: 1px solid #ccc; padding: 3px 8px; text-align: left; }
+ table.md th { background: #eef5fd; }
+ .cap { font-size: 9pt; color:#666; margin: 8px 0 0; text-align:center; }
+</style></head><body>
+
+<div class="cover">
+  <h1>PDC Assignment 4 &mdash; Programming Using the Message-Passing Paradigm</h1>
+  <p class="who"><b>Muhammad Muneeb Ahmad</b> &nbsp;|&nbsp; Roll No: <b>23F-0663</b></p>
+  <p class="gh">GitHub repository: <a href="https://github.com/MuneebLeghari/PDC-open-mpi-tasks">https://github.com/MuneebLeghari/PDC-open-mpi-tasks</a></p>
+  <p>Environment: Intel Core i5-7300U (2 cores / 4 threads), 7.9 GB RAM, Windows 10 Pro 22H2.
+     MPI programs (Q1, Q2) were compiled with <code>mpicc</code> (OpenMPI, gcc) and run with
+     <code>mpirun</code> on Ubuntu (WSL2) on this machine. Q3 uses Python 3.13 multiprocessing.
+     Build/run scripts: <code>Q1/run_q1.sh</code>, <code>Q2/run_q2.sh</code>, <code>python src/main.py</code>.</p>
+</div><h2>Question 1 &mdash; Ring Communication &amp; Deadlock-Safe MPI</h2><h3>Program 1A: Point-to-Point Message Chain</h3>
+<p>Chain 42 &rarr; 84 &rarr; 94 using MPI_Send/MPI_Recv with a distinct tag per hop (101, 102, 103). The communication graph is acyclic and each send has exactly one matching receive, so it cannot deadlock.</p>
+<h4>Source code</h4>
+<pre class="code">/*
+ * PDC Assignment - Question 1, Program 1A: Point-to-Point Message Chain
+ * Name : Muhammad Muneeb Ahmad
+ * Roll : 23F-0663
+ *
+ * Chain:  P0 (x = 42) --&gt; P1 (*2 = 84) --&gt; P2 (+10 = 94) --&gt; P3 (prints 94)
+ *
+ * Build : mpicc -Wall -O2 -o program1A_chain program1A_chain.c
+ * Run   : mpirun -np 4 ./program1A_chain
+ */
+#include &lt;mpi.h&gt;
+#include &lt;stdio.h&gt;
+#include &lt;stdlib.h&gt;
+
+/* Every MPI call is wrapped in CHECK(): on failure the error string is
+ * printed with the rank and line number, then the whole job is aborted. */
+#define CHECK(call)                                                        \
+    do {                                                                   \
+        int rc_ = (call);                                                  \
+        if (rc_ != MPI_SUCCESS) {                                          \
+            char msg_[MPI_MAX_ERROR_STRING]; int len_ = 0;                 \
+            MPI_Error_string(rc_, msg_, &amp;len_);                            \
+            fprintf(stderr, &quot;[rank %d] MPI error at %s:%d: %s\n&quot;,          \
+                    world_rank, __FILE__, __LINE__, msg_);                 \
+            MPI_Abort(MPI_COMM_WORLD, rc_);                                \
+        }                                                                  \
+    } while (0)
+
+/* One distinct tag per hop so each message can be identified. */
+#define TAG_0_TO_1 101
+#define TAG_1_TO_2 102
+#define TAG_2_TO_3 103
+
+static int world_rank = -1;
+
+int main(int argc, char *argv[])
+{
+    int size, x;
+    MPI_Status status;
+
+    /* MPI_Init: start the MPI runtime. Must come before any other MPI call. */
+    if (MPI_Init(&amp;argc, &amp;argv) != MPI_SUCCESS) {
+        fprintf(stderr, &quot;MPI_Init failed\n&quot;);
+        return EXIT_FAILURE;
+    }
+
+    /* MPI_Comm_set_errhandler: make MPI return error codes instead of
+     * aborting silently, so CHECK() can report them. */
+    MPI_Comm_set_errhandler(MPI_COMM_WORLD, MPI_ERRORS_RETURN);
+
+    /* MPI_Comm_rank: get this process&#x27;s id (0..size-1) in MPI_COMM_WORLD. */
+    CHECK(MPI_Comm_rank(MPI_COMM_WORLD, &amp;world_rank));
+    /* MPI_Comm_size: get the total number of processes in the job. */
+    CHECK(MPI_Comm_size(MPI_COMM_WORLD, &amp;size));
+
+    /* The program is specified for exactly 4 processes. */
+    if (size != 4) {
+        if (world_rank == 0)
+            fprintf(stderr, &quot;Error: run with exactly 4 processes (mpirun -np 4). Got %d.\n&quot;, size);
+        /* MPI_Finalize: shut down MPI cleanly before exiting with an error. */
+        MPI_Finalize();
+        return EXIT_FAILURE;
+    }
+
+    if (world_rank == 0) {
+        x = 42;
+        /* MPI_Send: blocking send of 1 int (x) to rank 1 with tag TAG_0_TO_1. */
+        CHECK(MPI_Send(&amp;x, 1, MPI_INT, 1, TAG_0_TO_1, MPI_COMM_WORLD));
+        printf(&quot;Process 0: initialized x = %d, sent %d to P1\n&quot;, x, x);
+    }
+    else if (world_rank == 1) {
+        /* MPI_Recv: blocking receive of 1 int from rank 0 with tag TAG_0_TO_1. */
+        CHECK(MPI_Recv(&amp;x, 1, MPI_INT, 0, TAG_0_TO_1, MPI_COMM_WORLD, &amp;status));
+        int recvd = x;
+        x = x * 2;
+        /* MPI_Send: forward the doubled value to rank 2 with tag TAG_1_TO_2. */
+        CHECK(MPI_Send(&amp;x, 1, MPI_INT, 2, TAG_1_TO_2, MPI_COMM_WORLD));
+        printf(&quot;Process 1: received %d from P0, multiplied by 2, sent %d to P2\n&quot;, recvd, x);
+    }
+    else if (world_rank == 2) {
+        /* MPI_Recv: blocking receive of 1 int from rank 1 with tag TAG_1_TO_2. */
+        CHECK(MPI_Recv(&amp;x, 1, MPI_INT, 1, TAG_1_TO_2, MPI_COMM_WORLD, &amp;status));
+        int recvd = x;
+        x = x + 10;
+        /* MPI_Send: forward the value (+10) to rank 3 with tag TAG_2_TO_3. */
+        CHECK(MPI_Send(&amp;x, 1, MPI_INT, 3, TAG_2_TO_3, MPI_COMM_WORLD));
+        printf(&quot;Process 2: received %d from P1, added 10, sent %d to P3\n&quot;, recvd, x);
+    }
+    else { /* world_rank == 3 */
+        /* MPI_Recv: blocking receive of the final value from rank 2, tag TAG_2_TO_3. */
+        CHECK(MPI_Recv(&amp;x, 1, MPI_INT, 2, TAG_2_TO_3, MPI_COMM_WORLD, &amp;status));
+        printf(&quot;Process 3: received %d from P2 (source=%d, tag=%d). FINAL VALUE = %d\n&quot;,
+               x, status.MPI_SOURCE, status.MPI_TAG, x);
+    }
+
+    /* Deadlock-freedom: every MPI_Send has exactly one matching MPI_Recv and
+     * the chain is acyclic (0-&gt;1-&gt;2-&gt;3), so each receive is eventually
+     * satisfied and no process waits in a cycle. */
+
+    /* MPI_Finalize: release all MPI resources; no MPI calls after this. */
+    CHECK(MPI_Finalize());
+    return EXIT_SUCCESS;
+}
+</pre>
+<h4>Output screenshots</h4>
+<p class="cap">1A_np4</p><img src="Q1/screenshots/1A_np4.png" style="width:85%"><h3>Program 1B (Version 1): Ring with blocking sends, odd/even ordering</h3>
+<p>If every rank called MPI_Send first, all of them could block waiting for a receive, which is a circular wait. Even ranks send then receive and odd ranks receive then send, which breaks the cycle.</p>
+<h4>Source code</h4>
+<pre class="code">/*
+ * PDC Assignment - Question 1, Program 1B (Version 1): Ring with BLOCKING sends
+ * Name : Muhammad Muneeb Ahmad
+ * Roll : 23F-0663
+ *
+ * Each process sends its rank to next = (rank+1)%p and receives from
+ * prev = (rank-1+p)%p, using only MPI_Send / MPI_Recv.
+ *
+ * Why the naive version is unsafe: if EVERY process calls MPI_Send first,
+ * each send may block until the matching receive is posted (MPI is allowed
+ * to use synchronous mode / no buffering). All p processes then wait on each
+ * other in a cycle -&gt; deadlock.
+ *
+ * Fix (odd/even ordering): even ranks SEND then RECEIVE, odd ranks RECEIVE
+ * then SEND. Every even sender is matched by an odd receiver, so the cycle is
+ * broken.
+ * Odd p (e.g. p = 5): rank p-1 and rank 0 are both even, so P(p-1) sends to
+ * P0 while P0 is also sending. That is still safe: P0&#x27;s send to P1 is matched
+ * by odd P1, then P0 posts its receive and P(p-1)&#x27;s send completes. The wait
+ * chain ends at an odd rank, so there is no cycle.
+ * p = 1: the process sends to itself. A blocking self-send could hang, so
+ * that case uses MPI_Sendrecv.
+ *
+ * Build : mpicc -Wall -O2 -o program1B_v1_blocking program1B_v1_blocking.c
+ * Run   : mpirun -np 4 ./program1B_v1_blocking
+ *         mpirun -np 6 ./program1B_v1_blocking
+ */
+#include &lt;mpi.h&gt;
+#include &lt;stdio.h&gt;
+#include &lt;stdlib.h&gt;
+
+#define CHECK(call)                                                        \
+    do {                                                                   \
+        int rc_ = (call);                                                  \
+        if (rc_ != MPI_SUCCESS) {                                          \
+            char msg_[MPI_MAX_ERROR_STRING]; int len_ = 0;                 \
+            MPI_Error_string(rc_, msg_, &amp;len_);                            \
+            fprintf(stderr, &quot;[rank %d] MPI error at %s:%d: %s\n&quot;,          \
+                    world_rank, __FILE__, __LINE__, msg_);                 \
+            MPI_Abort(MPI_COMM_WORLD, rc_);                                \
+        }                                                                  \
+    } while (0)
+
+#define RING_TAG 200
+
+static int world_rank = -1;
+
+int main(int argc, char *argv[])
+{
+    int p, next, prev, sent, val = -1;
+
+    /* MPI_Init: start the MPI runtime. */
+    if (MPI_Init(&amp;argc, &amp;argv) != MPI_SUCCESS) {
+        fprintf(stderr, &quot;MPI_Init failed\n&quot;);
+        return EXIT_FAILURE;
+    }
+    /* MPI_Comm_set_errhandler: return error codes so CHECK() can catch them. */
+    MPI_Comm_set_errhandler(MPI_COMM_WORLD, MPI_ERRORS_RETURN);
+
+    /* MPI_Comm_rank: this process&#x27;s rank. */
+    CHECK(MPI_Comm_rank(MPI_COMM_WORLD, &amp;world_rank));
+    /* MPI_Comm_size: number of processes p in the ring. */
+    CHECK(MPI_Comm_size(MPI_COMM_WORLD, &amp;p));
+
+    next = (world_rank + 1) % p;       /* neighbour we send to      */
+    prev = (world_rank - 1 + p) % p;   /* neighbour we receive from */
+    sent = world_rank;                 /* the data is our own rank  */
+
+    if (p == 1) {
+        /* MPI_Sendrecv: send and receive in one call (safe self-send). */
+        CHECK(MPI_Sendrecv(&amp;sent, 1, MPI_INT, next, RING_TAG,
+                           &amp;val,  1, MPI_INT, prev, RING_TAG,
+                           MPI_COMM_WORLD, MPI_STATUS_IGNORE));
+    }
+    else if (world_rank % 2 == 0) {
+        /* EVEN rank: send first ... */
+        /* MPI_Send: blocking send of our rank to the next process. */
+        CHECK(MPI_Send(&amp;sent, 1, MPI_INT, next, RING_TAG, MPI_COMM_WORLD));
+        /* ... then receive. */
+        /* MPI_Recv: blocking receive of the previous process&#x27;s rank. */
+        CHECK(MPI_Recv(&amp;val, 1, MPI_INT, prev, RING_TAG, MPI_COMM_WORLD, MPI_STATUS_IGNORE));
+    }
+    else {
+        /* ODD rank: receive first ... */
+        /* MPI_Recv: blocking receive from prev (matches an even sender). */
+        CHECK(MPI_Recv(&amp;val, 1, MPI_INT, prev, RING_TAG, MPI_COMM_WORLD, MPI_STATUS_IGNORE));
+        /* ... then send. */
+        /* MPI_Send: blocking send of our rank to next (an even receiver,
+         * which has already finished its own send). */
+        CHECK(MPI_Send(&amp;sent, 1, MPI_INT, next, RING_TAG, MPI_COMM_WORLD));
+    }
+
+    printf(&quot;Process %d: sent %d to P%d, received %d from P%d\n&quot;,
+           world_rank, sent, next, val, prev);
+
+    /* MPI_Finalize: shut down MPI. */
+    CHECK(MPI_Finalize());
+    return EXIT_SUCCESS;
+}
+</pre>
+<h4>Output screenshots</h4>
+<p class="cap">1B_v1_blocking_np4</p><img src="Q1/screenshots/1B_v1_blocking_np4.png" style="width:85%">
+<p class="cap">1B_v1_blocking_np6</p><img src="Q1/screenshots/1B_v1_blocking_np6.png" style="width:85%"><h3>Program 1B (Version 2): Ring with MPI_Isend / MPI_Irecv / MPI_Waitall</h3>
+<p>Non-blocking calls return at once, so every rank posts its receive and send before blocking in MPI_Waitall. The output lines are identical to Version 1; only the print order differs, because MPI ranks print concurrently.</p>
+<h4>Source code</h4>
+<pre class="code">/*
+ * PDC Assignment - Question 1, Program 1B (Version 2): Ring with NON-BLOCKING ops
+ * Name : Muhammad Muneeb Ahmad
+ * Roll : 23F-0663
+ *
+ * Same ring as Version 1, but with MPI_Irecv + MPI_Isend + MPI_Waitall.
+ * Why it is safe: MPI_Isend and MPI_Irecv return at once without waiting
+ * for a partner, so every process can post both operations before any of
+ * them blocks. The only blocking call is MPI_Waitall, and by then every
+ * matching receive is already posted, so no cycle of waits can form. No
+ * odd/even ordering is needed, and it works for any p, including p = 1.
+ *
+ * Build : mpicc -Wall -O2 -o program1B_v2_nonblocking program1B_v2_nonblocking.c
+ * Run   : mpirun -np 4 ./program1B_v2_nonblocking
+ *         mpirun -np 6 ./program1B_v2_nonblocking
+ */
+#include &lt;mpi.h&gt;
+#include &lt;stdio.h&gt;
+#include &lt;stdlib.h&gt;
+
+#define CHECK(call)                                                        \
+    do {                                                                   \
+        int rc_ = (call);                                                  \
+        if (rc_ != MPI_SUCCESS) {                                          \
+            char msg_[MPI_MAX_ERROR_STRING]; int len_ = 0;                 \
+            MPI_Error_string(rc_, msg_, &amp;len_);                            \
+            fprintf(stderr, &quot;[rank %d] MPI error at %s:%d: %s\n&quot;,          \
+                    world_rank, __FILE__, __LINE__, msg_);                 \
+            MPI_Abort(MPI_COMM_WORLD, rc_);                                \
+        }                                                                  \
+    } while (0)
+
+#define RING_TAG 200
+
+static int world_rank = -1;
+
+int main(int argc, char *argv[])
+{
+    int p, next, prev, sent, val = -1;
+    MPI_Request reqs[2];
+    MPI_Status  stats[2];
+
+    /* MPI_Init: start the MPI runtime. */
+    if (MPI_Init(&amp;argc, &amp;argv) != MPI_SUCCESS) {
+        fprintf(stderr, &quot;MPI_Init failed\n&quot;);
+        return EXIT_FAILURE;
+    }
+    /* MPI_Comm_set_errhandler: return error codes so CHECK() can catch them. */
+    MPI_Comm_set_errhandler(MPI_COMM_WORLD, MPI_ERRORS_RETURN);
+
+    /* MPI_Comm_rank: this process&#x27;s rank. */
+    CHECK(MPI_Comm_rank(MPI_COMM_WORLD, &amp;world_rank));
+    /* MPI_Comm_size: number of processes p in the ring. */
+    CHECK(MPI_Comm_size(MPI_COMM_WORLD, &amp;p));
+
+    next = (world_rank + 1) % p;
+    prev = (world_rank - 1 + p) % p;
+    sent = world_rank;
+
+    /* MPI_Irecv: post a non-blocking receive from prev; returns at once.
+     * &#x27;val&#x27; must not be read until the request completes. */
+    CHECK(MPI_Irecv(&amp;val, 1, MPI_INT, prev, RING_TAG, MPI_COMM_WORLD, &amp;reqs[0]));
+
+    /* MPI_Isend: start a non-blocking send of our rank to next; returns at
+     * once. &#x27;sent&#x27; must not be modified until the request completes. */
+    CHECK(MPI_Isend(&amp;sent, 1, MPI_INT, next, RING_TAG, MPI_COMM_WORLD, &amp;reqs[1]));
+
+    /* (Independent computation could overlap with communication here.) */
+
+    /* MPI_Waitall: block until BOTH requests are finished. After this, &#x27;val&#x27;
+     * holds the received data and &#x27;sent&#x27; may be reused. */
+    CHECK(MPI_Waitall(2, reqs, stats));
+
+    printf(&quot;Process %d: sent %d to P%d, received %d from P%d\n&quot;,
+           world_rank, sent, next, val, prev);
+
+    /* MPI_Finalize: shut down MPI. */
+    CHECK(MPI_Finalize());
+    return EXIT_SUCCESS;
+}
+</pre>
+<h4>Output screenshots</h4>
+<p class="cap">1B_v2_nonblocking_np4</p><img src="Q1/screenshots/1B_v2_nonblocking_np4.png" style="width:85%">
+<p class="cap">1B_v2_nonblocking_np6</p><img src="Q1/screenshots/1B_v2_nonblocking_np6.png" style="width:85%">
+<p class="cap">1B_compare</p><img src="Q1/screenshots/1B_compare.png" style="width:85%"><h3>Program 1C: All-to-All Exchange using only MPI_Send / MPI_Recv</h3>
+<p>Strategy: partners are visited in increasing rank order, and in each pair the lower rank sends first. The proof in the header comment shows that a cycle of waits would need rank a &lt; a, so the exchange is deadlock-free. Verified for p = 3: process j holds recv_buf[i] = i*10 + j.</p>
+<h4>Source code</h4>
+<pre class="code">/*
+ * PDC Assignment - Question 1, Program 1C: Bidirectional (All-to-All) Exchange
+ * Name : Muhammad Muneeb Ahmad
+ * Roll : 23F-0663
+ *
+ * Every process r has local_data[i] = r*10 + i  (i = 0..p-1).
+ * Process r sends local_data[j] to process j, for every j != r.
+ * Process r stores the integer it gets from process j in recv_buf[j].
+ * Expected result: on process j, recv_buf[i] == i*10 + j.
+ *
+ * DEADLOCK-FREE STRATEGY (only MPI_Send / MPI_Recv):
+ *   1. Each process handles its partners in increasing rank order
+ *      j = 0, 1, ..., p-1 (skipping itself).
+ *   2. Within a pair (r, j) the LOWER rank sends first and then receives;
+ *      the HIGHER rank receives first and then sends. So the two partners
+ *      never both sit in a blocking MPI_Send waiting for each other.
+ *   Why no cycle of waits can form: suppose process a is blocked on partner
+ *   b, and b is busy with some other partner c. Because b goes through its
+ *   partners in increasing order and has not reached a yet, c &lt; a. Following
+ *   a chain of waits, every second process has a strictly smaller rank. A
+ *   cycle would bring us back to a and give a &lt; a, which is impossible. So
+ *   the exchange always finishes, even if MPI_Send is fully synchronous
+ *   (no buffering).
+ *
+ * Build : mpicc -Wall -O2 -o program1C_alltoall program1C_alltoall.c
+ * Run   : mpirun -np 3 ./program1C_alltoall
+ */
+#include &lt;mpi.h&gt;
+#include &lt;stdio.h&gt;
+#include &lt;stdlib.h&gt;
+
+#define CHECK(call)                                                        \
+    do {                                                                   \
+        int rc_ = (call);                                                  \
+        if (rc_ != MPI_SUCCESS) {                                          \
+            char msg_[MPI_MAX_ERROR_STRING]; int len_ = 0;                 \
+            MPI_Error_string(rc_, msg_, &amp;len_);                            \
+            fprintf(stderr, &quot;[rank %d] MPI error at %s:%d: %s\n&quot;,          \
+                    world_rank, __FILE__, __LINE__, msg_);                 \
+            MPI_Abort(MPI_COMM_WORLD, rc_);                                \
+        }                                                                  \
+    } while (0)
+
+#define TAG_EXCHANGE 300   /* tag for the all-to-all data       */
+#define TAG_REPORT   301   /* tag for sending results to rank 0 */
+#define TAG_STATUS   302   /* tag for sending PASS/FAIL to 0    */
+
+static int world_rank = -1;
+
+int main(int argc, char *argv[])
+{
+    int p, i, j;
+
+    /* MPI_Init: start the MPI runtime. */
+    if (MPI_Init(&amp;argc, &amp;argv) != MPI_SUCCESS) {
+        fprintf(stderr, &quot;MPI_Init failed\n&quot;);
+        return EXIT_FAILURE;
+    }
+    /* MPI_Comm_set_errhandler: return error codes so CHECK() can catch them. */
+    MPI_Comm_set_errhandler(MPI_COMM_WORLD, MPI_ERRORS_RETURN);
+
+    /* MPI_Comm_rank: this process&#x27;s rank r. */
+    CHECK(MPI_Comm_rank(MPI_COMM_WORLD, &amp;world_rank));
+    /* MPI_Comm_size: number of processes p. */
+    CHECK(MPI_Comm_size(MPI_COMM_WORLD, &amp;p));
+
+    int *local_data = malloc((size_t)p * sizeof(int));
+    int *recv_buf   = malloc((size_t)p * sizeof(int));
+    if (!local_data || !recv_buf) {
+        fprintf(stderr, &quot;[rank %d] malloc failed\n&quot;, world_rank);
+        /* MPI_Abort: kill every process in the job on a fatal local error. */
+        MPI_Abort(MPI_COMM_WORLD, EXIT_FAILURE);
+    }
+
+    for (i = 0; i &lt; p; i++)
+        local_data[i] = world_rank * 10 + i;
+
+    /* A process keeps its own element (no message needed). */
+    recv_buf[world_rank] = local_data[world_rank];
+
+    /* -------- all-to-all exchange: pairwise, ordered (see header) ------- */
+    for (j = 0; j &lt; p; j++) {
+        if (j == world_rank) continue;
+
+        if (world_rank &lt; j) {
+            /* Lower rank of the pair: SEND first ... */
+            /* MPI_Send: give local_data[j] to process j. */
+            CHECK(MPI_Send(&amp;local_data[j], 1, MPI_INT, j, TAG_EXCHANGE, MPI_COMM_WORLD));
+            /* ... then RECEIVE. */
+            /* MPI_Recv: take j&#x27;s element meant for us and store it in recv_buf[j]. */
+            CHECK(MPI_Recv(&amp;recv_buf[j], 1, MPI_INT, j, TAG_EXCHANGE, MPI_COMM_WORLD, MPI_STATUS_IGNORE));
+        } else {
+            /* Higher rank of the pair: RECEIVE first ... */
+            /* MPI_Recv: matches the lower rank&#x27;s MPI_Send that was issued first. */
+            CHECK(MPI_Recv(&amp;recv_buf[j], 1, MPI_INT, j, TAG_EXCHANGE, MPI_COMM_WORLD, MPI_STATUS_IGNORE));
+            /* ... then SEND. */
+            /* MPI_Send: the partner is now waiting in MPI_Recv, so this completes. */
+            CHECK(MPI_Send(&amp;local_data[j], 1, MPI_INT, j, TAG_EXCHANGE, MPI_COMM_WORLD));
+        }
+    }
+
+    /* -------- local verification: recv_buf[i] must equal i*10 + rank ----- */
+    int ok = 1;
+    for (i = 0; i &lt; p; i++)
+        if (recv_buf[i] != i * 10 + world_rank) ok = 0;
+
+    /* -------- ordered printing: rank 0 collects with point-to-point ------
+     * stdout from different ranks can interleave. To print in a clean
+     * order, ranks 1..p-1 send their recv_buf (and PASS flag) to rank 0,
+     * which prints everything. */
+    if (world_rank == 0) {
+        int *tmp = malloc((size_t)p * sizeof(int));
+        int all_ok = ok, src_ok;
+        if (!tmp) MPI_Abort(MPI_COMM_WORLD, EXIT_FAILURE);
+        for (int src = 0; src &lt; p; src++) {
+            int src_ok_flag;
+            if (src == 0) {
+                for (i = 0; i &lt; p; i++) tmp[i] = recv_buf[i];
+                src_ok_flag = ok;
+            } else {
+                /* MPI_Recv: get recv_buf[] from process &#x27;src&#x27;. */
+                CHECK(MPI_Recv(tmp, p, MPI_INT, src, TAG_REPORT, MPI_COMM_WORLD, MPI_STATUS_IGNORE));
+                /* MPI_Recv: get that process&#x27;s verification flag. */
+                CHECK(MPI_Recv(&amp;src_ok, 1, MPI_INT, src, TAG_STATUS, MPI_COMM_WORLD, MPI_STATUS_IGNORE));
+                src_ok_flag = src_ok;
+                all_ok &amp;= src_ok;
+            }
+            printf(&quot;Process %d recv_buf = [&quot;, src);
+            for (i = 0; i &lt; p; i++) printf(&quot;%s%d&quot;, i ? &quot;, &quot; : &quot;&quot;, tmp[i]);
+            printf(&quot;]   expected [&quot;);
+            for (i = 0; i &lt; p; i++) printf(&quot;%s%d&quot;, i ? &quot;, &quot; : &quot;&quot;, i * 10 + src);
+            printf(&quot;]  -&gt; %s\n&quot;, src_ok_flag ? &quot;PASS&quot; : &quot;FAIL&quot;);
+        }
+        printf(&quot;Verification (recv_buf[i] == i*10 + j on every process j): %s\n&quot;,
+               all_ok ? &quot;ALL PASS&quot; : &quot;FAIL&quot;);
+        free(tmp);
+    } else {
+        /* MPI_Send: send our recv_buf[] to rank 0 for printing. */
+        CHECK(MPI_Send(recv_buf, p, MPI_INT, 0, TAG_REPORT, MPI_COMM_WORLD));
+        /* MPI_Send: send our PASS/FAIL flag to rank 0. */
+        CHECK(MPI_Send(&amp;ok, 1, MPI_INT, 0, TAG_STATUS, MPI_COMM_WORLD));
+    }
+
+    free(local_data);
+    free(recv_buf);
+
+    /* MPI_Finalize: shut down MPI. */
+    CHECK(MPI_Finalize());
+    return EXIT_SUCCESS;
+}
+</pre>
+<h4>Output screenshots</h4>
+<p class="cap">1C_np3</p><img src="Q1/screenshots/1C_np3.png" style="width:85%"><h2>Question 2 &mdash; MPI Collective Operations</h2><h3>Program 2A: Parallel Array Sum with MPI_Scatter &amp; MPI_Reduce</h3>
+<p>N = 1,000,000; the global sum 500000500000 = N(N+1)/2 gives PASS for p = 1, 2 and 4. The timed region (MPI_Wtime) covers Scatter + local sum + Reduce. For an array this small the time is dominated by communication (Scatter moves 4 MB), so adding processes barely changes it. That is expected: one addition per element is far cheaper than moving the element.</p>
+<h4>Source code</h4>
+<pre class="code">/*
+ * PDC Assignment - Question 2, Program 2A: Parallel Array Sum (Scatter + Reduce)
+ * Name : Muhammad Muneeb Ahmad
+ * Roll : 23F-0663
+ *
+ * Root builds arr[i] = i + 1 for i = 0..N-1 (N = 1,000,000). MPI_Scatter
+ * gives each process an equal chunk, each process sums its chunk, and
+ * MPI_Reduce(MPI_SUM) adds the partial sums at root. Root checks the total
+ * against N*(N+1)/2 and prints PASS/FAIL plus the MPI_Wtime elapsed time.
+ *
+ * Build : mpicc -Wall -O2 -o program2A_scatter_reduce program2A_scatter_reduce.c
+ * Run   : mpirun -np 1 ./program2A_scatter_reduce
+ *         mpirun -np 2 ./program2A_scatter_reduce
+ *         mpirun -np 4 ./program2A_scatter_reduce
+ */
+#include &lt;mpi.h&gt;
+#include &lt;stdio.h&gt;
+#include &lt;stdlib.h&gt;
+
+#define CHECK(call)                                                        \
+    do {                                                                   \
+        int rc_ = (call);                                                  \
+        if (rc_ != MPI_SUCCESS) {                                          \
+            char msg_[MPI_MAX_ERROR_STRING]; int len_ = 0;                 \
+            MPI_Error_string(rc_, msg_, &amp;len_);                            \
+            fprintf(stderr, &quot;[rank %d] MPI error at %s:%d: %s\n&quot;,          \
+                    world_rank, __FILE__, __LINE__, msg_);                 \
+            MPI_Abort(MPI_COMM_WORLD, rc_);                                \
+        }                                                                  \
+    } while (0)
+
+#define N    1000000
+#define ROOT 0
+
+static int world_rank = -1;
+
+int main(int argc, char *argv[])
+{
+    int p;
+    int *arr = NULL;           /* full array, root only        */
+    int *chunk = NULL;         /* this process&#x27;s piece          */
+    long long local_sum = 0, global_sum = 0;
+    double t_start, t_end;
+
+    /* MPI_Init: start the MPI runtime. */
+    if (MPI_Init(&amp;argc, &amp;argv) != MPI_SUCCESS) {
+        fprintf(stderr, &quot;MPI_Init failed\n&quot;);
+        return EXIT_FAILURE;
+    }
+    /* MPI_Comm_set_errhandler: return error codes so CHECK() can catch them. */
+    MPI_Comm_set_errhandler(MPI_COMM_WORLD, MPI_ERRORS_RETURN);
+    /* MPI_Comm_rank / MPI_Comm_size: our rank and the number of processes. */
+    CHECK(MPI_Comm_rank(MPI_COMM_WORLD, &amp;world_rank));
+    CHECK(MPI_Comm_size(MPI_COMM_WORLD, &amp;p));
+
+    /* MPI_Scatter needs equal chunks, so N must divide evenly by p. */
+    if (N % p != 0) {
+        if (world_rank == ROOT)
+            fprintf(stderr, &quot;Error: N=%d is not divisible by p=%d\n&quot;, N, p);
+        MPI_Finalize();
+        return EXIT_FAILURE;
+    }
+    int chunk_size = N / p;
+
+    /* Root allocates and fills the full array (outside the timed region). */
+    if (world_rank == ROOT) {
+        arr = malloc((size_t)N * sizeof(int));
+        if (!arr) { fprintf(stderr, &quot;root: malloc failed\n&quot;); MPI_Abort(MPI_COMM_WORLD, 1); }
+        for (int i = 0; i &lt; N; i++) arr[i] = i + 1;
+    }
+    chunk = malloc((size_t)chunk_size * sizeof(int));
+    if (!chunk) { fprintf(stderr, &quot;[rank %d] malloc failed\n&quot;, world_rank); MPI_Abort(MPI_COMM_WORLD, 1); }
+
+    /* MPI_Barrier: line up all processes so the timer starts together. */
+    CHECK(MPI_Barrier(MPI_COMM_WORLD));
+    /* MPI_Wtime: wall-clock time in seconds; start of the parallel section. */
+    t_start = MPI_Wtime();
+
+    /* MPI_Scatter: root splits arr into p blocks of chunk_size ints;
+     * block k goes to rank k&#x27;s &#x27;chunk&#x27; (root keeps block 0). */
+    CHECK(MPI_Scatter(arr, chunk_size, MPI_INT,
+                      chunk, chunk_size, MPI_INT,
+                      ROOT, MPI_COMM_WORLD));
+
+    /* Local computation: sum this chunk. 64-bit because the total
+     * (5.0e11) does not fit in a 32-bit int. */
+    for (int i = 0; i &lt; chunk_size; i++) local_sum += chunk[i];
+
+    /* MPI_Reduce: add all local_sum values with MPI_SUM; the result
+     * arrives in global_sum on ROOT only. */
+    CHECK(MPI_Reduce(&amp;local_sum, &amp;global_sum, 1, MPI_LONG_LONG,
+                     MPI_SUM, ROOT, MPI_COMM_WORLD));
+
+    /* MPI_Wtime: end of the parallel section (root&#x27;s reduce is complete). */
+    t_end = MPI_Wtime();
+
+    /* Display only (outside the timed region): MPI_Gather brings every local
+     * sum to root, so root can print them in rank order. The answer itself
+     * comes from MPI_Reduce above. */
+    long long *all_local = NULL;
+    if (world_rank == ROOT) {
+        all_local = malloc((size_t)p * sizeof(long long));
+        if (!all_local) MPI_Abort(MPI_COMM_WORLD, 1);
+    }
+    /* MPI_Gather: one long long per process into all_local[] on root. */
+    CHECK(MPI_Gather(&amp;local_sum, 1, MPI_LONG_LONG, all_local, 1, MPI_LONG_LONG,
+                     ROOT, MPI_COMM_WORLD));
+
+    if (world_rank == ROOT) {
+        long long expected = (long long)N * (N + 1) / 2;
+        for (int r = 0; r &lt; p; r++)
+            printf(&quot;Process %d: chunk [%d .. %d], local sum = %lld\n&quot;,
+                   r, r * chunk_size + 1, (r + 1) * chunk_size, all_local[r]);
+        free(all_local);
+        printf(&quot;----------------------------------------------\n&quot;);
+        printf(&quot;p = %d, N = %d, chunk size = %d\n&quot;, p, N, chunk_size);
+        printf(&quot;Global sum (MPI_Reduce) = %lld\n&quot;, global_sum);
+        printf(&quot;Expected N*(N+1)/2      = %lld\n&quot;, expected);
+        printf(&quot;Verification: %s\n&quot;, global_sum == expected ? &quot;PASS&quot; : &quot;FAIL&quot;);
+        printf(&quot;Elapsed parallel time (Scatter+compute+Reduce) = %.6f s\n&quot;, t_end - t_start);
+        free(arr);
+    }
+    free(chunk);
+
+    /* MPI_Finalize: shut down MPI. */
+    CHECK(MPI_Finalize());
+    return EXIT_SUCCESS;
+}
+</pre>
+<h4>Output screenshots</h4>
+<p class="cap">2A_np1</p><img src="Q2/screenshots/2A_np1.png" style="width:85%">
+<p class="cap">2A_np2</p><img src="Q2/screenshots/2A_np2.png" style="width:85%">
+<p class="cap">2A_np4</p><img src="Q2/screenshots/2A_np4.png" style="width:85%"><h3>Program 2B: Distributed Prime Counter with MPI_Bcast &amp; MPI_Gather</h3>
+<p>a and b are packed into one long[2] array and sent with a single MPI_Bcast. chunk = ceil((b-a+1)/p). The local counts are collected with MPI_Gather into counts[p]. Total = 9592, which matches the known value &pi;(100000) = 9592.</p>
+<h4>Source code</h4>
+<pre class="code">/*
+ * PDC Assignment - Question 2, Program 2B: Distributed Prime Counter (Bcast + Gather)
+ * Name : Muhammad Muneeb Ahmad
+ * Roll : 23F-0663
+ *
+ * Root reads a and b from the command line and packs them into range[2]; ONE
+ * MPI_Bcast sends both to every process. Process r checks
+ *     [a + r*chunk, a + (r+1)*chunk - 1]   (upper end clipped to b)
+ * where chunk = ceil((b - a + 1) / p). MPI_Gather collects the local counts
+ * into counts[p] on root, which prints each count and the total.
+ *
+ * Build : mpicc -Wall -O2 -o program2B_prime_counter program2B_prime_counter.c
+ * Run   : mpirun -np 4 ./program2B_prime_counter 2 100000
+ * Known answer: there are 9592 primes &lt;= 100000.
+ */
+#include &lt;mpi.h&gt;
+#include &lt;stdio.h&gt;
+#include &lt;stdlib.h&gt;
+#include &lt;errno.h&gt;
+
+#define CHECK(call)                                                        \
+    do {                                                                   \
+        int rc_ = (call);                                                  \
+        if (rc_ != MPI_SUCCESS) {                                          \
+            char msg_[MPI_MAX_ERROR_STRING]; int len_ = 0;                 \
+            MPI_Error_string(rc_, msg_, &amp;len_);                            \
+            fprintf(stderr, &quot;[rank %d] MPI error at %s:%d: %s\n&quot;,          \
+                    world_rank, __FILE__, __LINE__, msg_);                 \
+            MPI_Abort(MPI_COMM_WORLD, rc_);                                \
+        }                                                                  \
+    } while (0)
+
+#define ROOT 0
+static int world_rank = -1;
+
+/* Trial division with the 6k +/- 1 trick: O(sqrt(n)) per number. */
+static int is_prime(long n)
+{
+    if (n &lt; 2) return 0;
+    if (n &lt; 4) return 1;
+    if (n % 2 == 0 || n % 3 == 0) return 0;
+    for (long d = 5; d * d &lt;= n; d += 6)
+        if (n % d == 0 || n % (d + 2) == 0) return 0;
+    return 1;
+}
+
+/* Parse a whole decimal integer; returns 0 on success. */
+static int parse_long(const char *s, long *out)
+{
+    char *end; errno = 0;
+    long v = strtol(s, &amp;end, 10);
+    if (errno || end == s || *end != &#x27;\0&#x27;) return -1;
+    *out = v; return 0;
+}
+
+int main(int argc, char *argv[])
+{
+    int p;
+    long range[2] = {0, 0};   /* range[0] = a, range[1] = b (packed for one Bcast) */
+
+    /* MPI_Init: start the MPI runtime. */
+    if (MPI_Init(&amp;argc, &amp;argv) != MPI_SUCCESS) {
+        fprintf(stderr, &quot;MPI_Init failed\n&quot;);
+        return EXIT_FAILURE;
+    }
+    /* MPI_Comm_set_errhandler: return error codes so CHECK() can catch them. */
+    MPI_Comm_set_errhandler(MPI_COMM_WORLD, MPI_ERRORS_RETURN);
+    /* MPI_Comm_rank / MPI_Comm_size: our rank and the number of processes. */
+    CHECK(MPI_Comm_rank(MPI_COMM_WORLD, &amp;world_rank));
+    CHECK(MPI_Comm_size(MPI_COMM_WORLD, &amp;p));
+
+    /* Only root reads and checks the command-line arguments. */
+    if (world_rank == ROOT) {
+        if (argc != 3 || parse_long(argv[1], &amp;range[0]) || parse_long(argv[2], &amp;range[1])
+            || range[0] &gt; range[1]) {
+            fprintf(stderr, &quot;Usage: mpirun -np &lt;p&gt; %s &lt;a&gt; &lt;b&gt;   (integers, a &lt;= b)\n&quot;, argv[0]);
+            /* MPI_Abort: bad input; stop every process (the others would
+             * otherwise wait forever in MPI_Bcast). */
+            MPI_Abort(MPI_COMM_WORLD, EXIT_FAILURE);
+        }
+    }
+
+    /* MPI_Bcast: ONE call sends the packed 2-element array {a, b} from
+     * ROOT to every process. */
+    CHECK(MPI_Bcast(range, 2, MPI_LONG, ROOT, MPI_COMM_WORLD));
+
+    long a = range[0], b = range[1];
+    long total_len = b - a + 1;
+    long chunk = (total_len + p - 1) / p;           /* ceiling division */
+    long lo = a + (long)world_rank * chunk;         /* a + r*chunk       */
+    long hi = a + (long)(world_rank + 1) * chunk - 1;
+    if (hi &gt; b) hi = b;                             /* last chunk may be shorter */
+
+    int local_count = 0;
+    for (long n = lo; n &lt;= hi; n++) local_count += is_prime(n);
+
+    int *counts = NULL;
+    if (world_rank == ROOT) {
+        counts = malloc((size_t)p * sizeof(int));
+        if (!counts) MPI_Abort(MPI_COMM_WORLD, EXIT_FAILURE);
+    }
+
+    /* MPI_Gather: each process sends 1 int (local_count); root stores the
+     * value from rank r in counts[r]. */
+    CHECK(MPI_Gather(&amp;local_count, 1, MPI_INT, counts, 1, MPI_INT, ROOT, MPI_COMM_WORLD));
+
+    if (world_rank == ROOT) {
+        long total = 0;
+        printf(&quot;Range [%ld, %ld], p = %d, chunk = %ld\n&quot;, a, b, p, chunk);
+        for (int r = 0; r &lt; p; r++) {
+            long rlo = a + (long)r * chunk, rhi = a + (long)(r + 1) * chunk - 1;
+            if (rhi &gt; b) rhi = b;
+            printf(&quot;  Process %d: sub-range [%ld, %ld] -&gt; local prime count = %d\n&quot;,
+                   r, rlo, rhi, counts[r]);
+            total += counts[r];
+        }
+        printf(&quot;Total primes between %ld and %ld: %ld\n&quot;, a, b, total);
+        if (a &lt;= 2 &amp;&amp; b == 100000)
+            printf(&quot;Verification against known pi(100000) = 9592: %s\n&quot;,
+                   total == 9592 ? &quot;PASS&quot; : &quot;FAIL&quot;);
+        free(counts);
+    }
+
+    /* MPI_Finalize: shut down MPI. */
+    CHECK(MPI_Finalize());
+    return EXIT_SUCCESS;
+}
+</pre>
+<h4>Output screenshots</h4>
+<p class="cap">2B_np4</p><img src="Q2/screenshots/2B_np4.png" style="width:85%"><h3>Program 2C: Matrix-Vector Multiplication with Bcast, Scatter &amp; Gather</h3>
+<p>x is broadcast, the rows of A (M = 8) are scattered M/p per process, and the partial results are gathered into y. For both p = 2 and p = 4 the result is y = [168, 204, 240, 276, 312, 348, 384, 420], equal to the serial result.</p>
+<h4>Source code</h4>
+<pre class="code">/*
+ * PDC Assignment - Question 2, Program 2C: Matrix-Vector Multiply (Bcast + Scatter + Gather)
+ * Name : Muhammad Muneeb Ahmad
+ * Roll : 23F-0663
+ *
+ * y = A * x with M = 8, A[i][j] = i + j, x[i] = i + 1.
+ * Root sends x to everyone with MPI_Bcast and splits the rows of A with
+ * MPI_Scatter (M/p rows each). Each process computes its part of y, and
+ * MPI_Gather assembles y on root. Root also computes y serially and
+ * compares the two.
+ *
+ * Build : mpicc -Wall -O2 -o program2C_matvec program2C_matvec.c
+ * Run   : mpirun -np 2 ./program2C_matvec
+ *         mpirun -np 4 ./program2C_matvec
+ */
+#include &lt;mpi.h&gt;
+#include &lt;stdio.h&gt;
+#include &lt;stdlib.h&gt;
+
+#define CHECK(call)                                                        \
+    do {                                                                   \
+        int rc_ = (call);                                                  \
+        if (rc_ != MPI_SUCCESS) {                                          \
+            char msg_[MPI_MAX_ERROR_STRING]; int len_ = 0;                 \
+            MPI_Error_string(rc_, msg_, &amp;len_);                            \
+            fprintf(stderr, &quot;[rank %d] MPI error at %s:%d: %s\n&quot;,          \
+                    world_rank, __FILE__, __LINE__, msg_);                 \
+            MPI_Abort(MPI_COMM_WORLD, rc_);                                \
+        }                                                                  \
+    } while (0)
+
+#define M    8
+#define ROOT 0
+static int world_rank = -1;
+
+int main(int argc, char *argv[])
+{
+    int p, i, j;
+    double A[M * M];          /* row-major M x M matrix (filled on root only) */
+    double x[M];              /* input vector (sent to everyone)              */
+    double y[M];              /* parallel result (root)                       */
+    double y_serial[M];       /* serial reference (root)                      */
+
+    /* MPI_Init: start the MPI runtime. */
+    if (MPI_Init(&amp;argc, &amp;argv) != MPI_SUCCESS) {
+        fprintf(stderr, &quot;MPI_Init failed\n&quot;);
+        return EXIT_FAILURE;
+    }
+    /* MPI_Comm_set_errhandler: return error codes so CHECK() can catch them. */
+    MPI_Comm_set_errhandler(MPI_COMM_WORLD, MPI_ERRORS_RETURN);
+    /* MPI_Comm_rank / MPI_Comm_size: our rank and the number of processes. */
+    CHECK(MPI_Comm_rank(MPI_COMM_WORLD, &amp;world_rank));
+    CHECK(MPI_Comm_size(MPI_COMM_WORLD, &amp;p));
+
+    if (M % p != 0) {
+        if (world_rank == ROOT)
+            fprintf(stderr, &quot;Error: M=%d rows cannot be split equally over p=%d processes\n&quot;, M, p);
+        MPI_Finalize();
+        return EXIT_FAILURE;
+    }
+    int rows = M / p;                         /* rows per process */
+    double *local_A = malloc((size_t)rows * M * sizeof(double));
+    double *local_y = malloc((size_t)rows * sizeof(double));
+    if (!local_A || !local_y) MPI_Abort(MPI_COMM_WORLD, EXIT_FAILURE);
+
+    if (world_rank == ROOT) {
+        for (i = 0; i &lt; M; i++) {
+            for (j = 0; j &lt; M; j++) A[i * M + j] = i + j;
+            x[i] = i + 1;
+        }
+    }
+
+    /* MPI_Bcast: root sends the whole vector x (M doubles) to every process. */
+    CHECK(MPI_Bcast(x, M, MPI_DOUBLE, ROOT, MPI_COMM_WORLD));
+
+    /* MPI_Scatter: root splits A (row-major) into p blocks of rows*M doubles
+     * (= &#x27;rows&#x27; full rows); block k goes to rank k&#x27;s local_A. */
+    CHECK(MPI_Scatter(A, rows * M, MPI_DOUBLE,
+                      local_A, rows * M, MPI_DOUBLE,
+                      ROOT, MPI_COMM_WORLD));
+
+    /* Local multiply: local_y[r] = sum_j local_A[r][j] * x[j]. */
+    for (i = 0; i &lt; rows; i++) {
+        double s = 0.0;
+        for (j = 0; j &lt; M; j++) s += local_A[i * M + j] * x[j];
+        local_y[i] = s;
+    }
+
+    /* MPI_Gather: each process sends its &#x27;rows&#x27; results; root puts rank k&#x27;s
+     * block at y[k*rows .. k*rows + rows - 1], in rank order. */
+    CHECK(MPI_Gather(local_y, rows, MPI_DOUBLE, y, rows, MPI_DOUBLE, ROOT, MPI_COMM_WORLD));
+
+    if (world_rank == ROOT) {
+        int match = 1;
+        /* Root prints each process&#x27;s block from the gathered y, so the lines
+         * come out in rank order (stdout from different ranks can interleave). */
+        for (int r = 0; r &lt; p; r++) {
+            printf(&quot;Process %d: computed rows %d..%d -&gt; [&quot;, r, r * rows, r * rows + rows - 1);
+            for (i = 0; i &lt; rows; i++) printf(&quot;%s%.0f&quot;, i ? &quot;, &quot; : &quot;&quot;, y[r * rows + i]);
+            printf(&quot;]\n&quot;);
+        }
+        for (i = 0; i &lt; M; i++) {          /* serial reference */
+            y_serial[i] = 0.0;
+            for (j = 0; j &lt; M; j++) y_serial[i] += A[i * M + j] * x[j];
+            if (y_serial[i] != y[i]) match = 0;
+        }
+        printf(&quot;-------------------------------------------\n&quot;);
+        printf(&quot;p = %d, M = %d, rows per process = %d\n&quot;, p, M, rows);
+        printf(&quot;Parallel y = [&quot;);
+        for (i = 0; i &lt; M; i++) printf(&quot;%s%.0f&quot;, i ? &quot;, &quot; : &quot;&quot;, y[i]);
+        printf(&quot;]\nSerial   y = [&quot;);
+        for (i = 0; i &lt; M; i++) printf(&quot;%s%.0f&quot;, i ? &quot;, &quot; : &quot;&quot;, y_serial[i]);
+        printf(&quot;]\nVerification (parallel == serial): %s\n&quot;, match ? &quot;PASS&quot; : &quot;FAIL&quot;);
+    }
+
+    free(local_A);
+    free(local_y);
+    /* MPI_Finalize: shut down MPI. */
+    CHECK(MPI_Finalize());
+    return EXIT_SUCCESS;
+}
+</pre>
+<h4>Output screenshots</h4>
+<p class="cap">2C_np2</p><img src="Q2/screenshots/2C_np2.png" style="width:85%">
+<p class="cap">2C_np4</p><img src="Q2/screenshots/2C_np4.png" style="width:85%"><h2>Question 3 &mdash; Parallel Performance Analyzer</h2><p>The full project, with commit history, is in the folder <code>PDC-A4-23F-0663/</code> and on GitHub: <a href="https://github.com/MuneebLeghari/PDC-open-mpi-tasks">https://github.com/MuneebLeghari/PDC-open-mpi-tasks</a>. Its README is reproduced below.</p><h3>PDC-A4-23F-0663: Parallel Performance Analyzer</h3>
+<p><b>Muhammad Muneeb Ahmad | Roll No. 23F-0663 | PDC Assignment 4, Question 3</b></p>
+<p>This project measures how a parallel program scales. It times a serial and a parallel version of the same workload for several problem sizes and process counts. From those timings it computes the standard PDC metrics (speedup, efficiency, cost, total overhead, Karp-Flatt serial fraction) and plots them.</p>
+<p><b>Chosen workload: Option 3, Monte-Carlo estimation of π with n samples.</b> Draw n random points in the unit square and count the hits inside the quarter circle; then π ≈ 4·hits/n.</p>
+<ul><li><b>Serial (T_S):</b> single-threaded and NumPy-vectorised, processing 2²⁰-sample chunks of <code>float32</code> random numbers with in-place arithmetic. It has no per-sample Python overhead and uses bounded memory.</li><li><b>Parallel (T_P):</b> Python <code>multiprocessing.Pool</code> with p workers. The n samples are split into p near-equal shares, and each worker runs the same chunked kernel on an independent random stream (<code>SeedSequence.spawn</code>). The parent adds up the partial hit counts (a reduction).</li><li><b>Timing:</b> <code>time.perf_counter()</code>; n ∈ {10⁶, 10⁷, 10⁸}, p ∈ {1, 2, 4, 8}, 5 runs per configuration, median reported. The pool is created and warmed up <i>before</i> timing, so T_P covers decomposition, task dispatch (pickling/IPC), parallel compute, result collection and reduction, but not the one-time process spawn cost.</li></ul>
+<h4>Machine specifications</h4>
+<table class="md"><tr><th>Item</th><th>Value</th></tr><tr><td>CPU</td><td>Intel Core i5-7300U @ 2.60 GHz (Kaby Lake, turbo up to 3.5 GHz)</td></tr><tr><td>Cores / threads</td><td>2 physical cores / 4 hardware threads (Hyper-Threading)</td></tr><tr><td>RAM</td><td>8 GB (7.9 GB usable)</td></tr><tr><td>OS</td><td>Windows 10 Pro 22H2 (build 19045), 64-bit</td></tr><tr><td>Python</td><td>3.13, NumPy 2.x, Matplotlib 3.x</td></tr></table>
+<h4>Repository layout</h4>
+<pre class="term">
+PDC-A4-23F-0663/
+├── src/
+│   ├── main.py        &lt;- runs everything end-to-end
+│   ├── workload.py    &lt;- serial + parallel Monte-Carlo pi
+│   ├── metrics.py     &lt;- Part B metrics engine (+ isoefficiency bonus)
+│   └── plot.py        &lt;- Part C plots
+├── results/
+│   ├── raw_timings.csv      (workload, n, p, run, time_sec)
+│   ├── metrics.csv
+│   └── terminal_output.txt  (full console log of the run)
+├── figures/           &lt;- all generated plots
+├── README.md
+├── requirements.txt
+└── .gitignore
+</pre>
+<h4>How to install and run</h4>
+<pre class="term">
+pip install -r requirements.txt
+python src/main.py
+</pre>
+<p>That single command runs all 75 timed experiments, writes <code>results/raw_timings.csv</code>, computes <code>results/metrics.csv</code>, prints the table, and saves every figure to <code>figures/</code> (about 45 s on this machine). <code>python src/metrics.py</code> and <code>python src/plot.py</code> can also be run on their own.</p>
+<h4>Results (copied from terminal output)</h4>
+<pre class="term">
+PERFORMANCE METRICS (median of runs per configuration)
++-----+---+---------+---------+---------+--------+----------+---------+----------+
+|   n | p | T_S (s) | T_P (s) | Speedup | Effic. | Cost (s) | T_o (s) | Serial f |
++=====+===+=========+=========+=========+========+==========+=========+==========+
+| 1e6 | 1 |  0.0099 |  0.0111 |   0.888 |  0.888 |   0.0111 | +0.0012 |        - |
+| 1e6 | 2 |  0.0099 |  0.0080 |   1.231 |  0.616 |   0.0160 | +0.0062 |   0.6246 |
+| 1e6 | 4 |  0.0099 |  0.0134 |   0.735 |  0.184 |   0.0537 | +0.0438 |   1.4819 |
+| 1e6 | 8 |  0.0099 |  0.0167 |   0.589 |  0.074 |   0.1340 | +0.1241 |   1.7990 |
++-----+---+---------+---------+---------+--------+----------+---------+----------+
+| 1e7 | 1 |  0.1182 |  0.1147 |   1.031 |  1.031 |   0.1147 | -0.0035 |        - |
+| 1e7 | 2 |  0.1182 |  0.0828 |   1.427 |  0.713 |   0.1656 | +0.0475 |   0.4018 |
+| 1e7 | 4 |  0.1182 |  0.0815 |   1.449 |  0.362 |   0.3262 | +0.2080 |   0.5867 |
+| 1e7 | 8 |  0.1182 |  0.1581 |   0.747 |  0.093 |   1.2647 | +1.1465 |   1.3861 |
++-----+---+---------+---------+---------+--------+----------+---------+----------+
+| 1e8 | 1 |  1.2696 |  1.1907 |   1.066 |  1.066 |   1.1907 | -0.0790 |        - |
+| 1e8 | 2 |  1.2696 |  0.9094 |   1.396 |  0.698 |   1.8188 | +0.5492 |   0.4326 |
+| 1e8 | 4 |  1.2696 |  0.7646 |   1.661 |  0.415 |   3.0583 | +1.7887 |   0.4696 |
+| 1e8 | 8 |  1.2696 |  0.8665 |   1.465 |  0.183 |   6.9316 | +5.6620 |   0.6371 |
++-----+---+---------+---------+---------+--------+----------+---------+----------+
+
+Bonus - isoefficiency estimate (problem size n needed to keep E &gt;= 0.6):
+  model: T_S(n) = 1.275e-08*n s,  T_P(n,p) = a_p + b_p*n,  E_inf(p) = w/(p*b_p)
+  p = 2: n &gt;= 1.00e+06 (already met at the smallest measured n); E_inf = 0.70
+  p = 4: NOT reachable for any n: E_inf = 0.42 &lt; 0.6
+  p = 8: NOT reachable for any n: E_inf = 0.19 &lt; 0.6
+</pre>
+<h4>Figures</h4>
+<img src="PDC-A4-23F-0663/figures/1_time_vs_p.png" style="width:88%">
+<img src="PDC-A4-23F-0663/figures/2_speedup_vs_p.png" style="width:88%">
+<img src="PDC-A4-23F-0663/figures/3_efficiency_vs_p.png" style="width:88%">
+<img src="PDC-A4-23F-0663/figures/4_overhead_vs_p.png" style="width:88%">
+<img src="PDC-A4-23F-0663/figures/5_dashboard.png" style="width:88%">
+<h4>Analysis</h4>
+<p><b>Speedup and what it says about the parallel fraction.</b> Monte-Carlo π is close to <i>embarrassingly parallel</i>: the samples are independent, and the only communication is one task message and one integer result per worker. Even so, the best measured speedup is only <b>1.66× at p = 4 for n = 10⁸</b>, far below the ideal line S = p. The curve rises from p = 1 to p = 2, flattens at p = 4 and falls at p = 8. The Karp-Flatt serial fraction for n = 10⁸ is f ≈ 0.43–0.47 at p = 2 and p = 4 and grows to 0.64 at p = 8. The algorithm itself has almost no serial part, so this &quot;serial fraction&quot; is not really serial code. It is mostly the fact that the hardware cannot run more than about two copies of the kernel at full speed. Under Amdahl&#x27;s law, f ≈ 0.4 would cap the speedup near 2.5× however many processes are added. Because f <i>increases</i> with p, the limiting factor is overhead that grows with p, not a fixed serial section.</p>
+<p><b>Overhead sources.</b> (1) <i>Hardware contention:</i> the i5-7300U has only 2 physical cores. At p = 4 the Hyper-Threads share each core&#x27;s vector units, and at p = 8 the OS time-slices 8 processes onto 4 hardware threads. The per-sample cost b_p therefore almost stops falling (7.6 ns at p = 4 against 9.1 ns at p = 2; perfect scaling would give 4.6 ns), which is why total overhead T_o = pT_P − T_S explodes to 5.66 s at p = 8. (2) <i>Turbo frequency drops</i> when more cores are active, so each worker runs slower than the serial code. (3) <i>Process-management/IPC overhead:</i> pickling tasks, pipe transfers and result collection on Windows cost several milliseconds. This dominates at n = 10⁶, where T_S is only 10 ms and p ≥ 4 is <i>slower</i> than serial (S = 0.59 at p = 8). (4) <i>Load imbalance</i> appears once there are more processes than hardware threads, since the slowest time-sliced worker decides T_P.</p>
+<p><b>Efficiency trends and scalability limits.</b> At every n, efficiency falls as p grows (≈0.7 at p = 2, ≈0.4 at p = 4, &lt; 0.2 at p = 8), and larger n gives higher efficiency at the same p. For example, at p = 8, E rises from 0.07 (10⁶) to 0.18 (10⁸). This matches isoefficiency theory: overhead grows with p, so the problem size must grow to keep E constant. For this workload T_o is about Θ(p), so on a machine with ≥ p real cores n would need to roughly double each time p doubles. The bonus estimate shows E ≥ 0.6 holds at p = 2 for every n ≥ 10⁶, but at p = 4 and 8 the <i>asymptotic</i> efficiency (0.42 and 0.19) is below 0.6. No problem size can fix that, because the program has reached a hardware limit: more cores are needed, not more work. The cost C = pT_P grows with p for every n, so the parallel system is <b>not cost-optimal</b> beyond p = 2 on this machine. Finally, at p = 1 the parallel version is within ±10% of T_S (E ≈ 0.89–1.07), which confirms the dispatch framework adds little fixed cost for large n; the values slightly above 1 come from run-to-run frequency noise.</p>
+<h4>Commit history</h4>
+<p>The development history is in this repository&#x27;s git log (<code>git log --oneline</code>).</p><h3>Source: src/main.py</h3><pre class="code">&quot;&quot;&quot;
+PDC Assignment - Question 3: Parallel Performance Analyzer (end-to-end driver)
+
+    python src/main.py
+
+1. Part A - time the serial and the parallel Monte-Carlo pi for
+   n in {1e6, 1e7, 1e8} and p in {1, 2, 4, 8}, 5 repetitions each,
+   and write every measurement to results/raw_timings.csv.
+2. Part B - compute the metrics (metrics.py) -&gt; results/metrics.csv and a terminal table.
+3. Part C - draw all the plots (plot.py) -&gt; figures/.
+
+Optional flags (for quick testing only):
+    --sizes 1000000 10000000   --procs 1 2 4   --reps 3   --skip-run
+
+Author: Muhammad Muneeb Ahmad (23F-0663)
+&quot;&quot;&quot;
+from __future__ import annotations
+
+import argparse
+import csv
+import multiprocessing as mp
+import os
+import statistics
+import sys
+import time
+from pathlib import Path
+
+# Make the sibling modules importable whatever the current working directory is.
+SRC = Path(__file__).resolve().parent
+ROOT = SRC.parent
+sys.path.insert(0, str(SRC))
+
+import workload  # noqa: E402
+import metrics   # noqa: E402
+import plot      # noqa: E402
+
+RESULTS = ROOT / &quot;results&quot;
+RAW_CSV = RESULTS / &quot;raw_timings.csv&quot;
+
+DEFAULT_SIZES = [10**6, 10**7, 10**8]
+DEFAULT_PROCS = [1, 2, 4, 8]
+DEFAULT_REPS = 5
+
+
+def _warm(_):
+    &quot;&quot;&quot;Tiny task that makes every worker import NumPy before timing starts.&quot;&quot;&quot;
+    return workload._count_hits(1000, 0)
+
+
+def run_experiments(sizes, procs, reps) -&gt; None:
+    RESULTS.mkdir(parents=True, exist_ok=True)
+    rows = []
+
+    print(f&quot;Workload: Monte-Carlo pi | sizes={sizes} | p={procs} | reps={reps}&quot;)
+    print(f&quot;Logical CPUs reported by OS: {os.cpu_count()}\n&quot;)
+
+    # ---------------- serial baseline T_S ----------------
+    # Untimed warm-up: the first NumPy RNG call pays one-time costs
+    # (lazy initialisation, page faults) that do not belong in T_S.
+    workload.serial_pi(2 * workload.CHUNK, seed=0)
+    for n in sizes:
+        times = []
+        for r in range(1, reps + 1):
+            t0 = time.perf_counter()
+            pi = workload.serial_pi(n, seed=1000 + r)
+            dt = time.perf_counter() - t0
+            times.append(dt)
+            rows.append([&quot;pi_serial&quot;, n, 1, r, f&quot;{dt:.6f}&quot;])
+        print(f&quot;[serial]   n={n:&gt;11,}  median={statistics.median(times):.4f}s  pi~{pi:.6f}&quot;)
+
+    # ---------------- parallel T_P ----------------
+    # One Pool per p, created and warmed up BEFORE timing. Process start-up
+    # (expensive with Windows &#x27;spawn&#x27;) is a one-time cost and is not part of
+    # T_P. What is timed: work decomposition, task dispatch (pickling), the
+    # parallel compute, result collection and the final reduction.
+    for p in procs:
+        with mp.Pool(processes=p) as pool:
+            pool.map(_warm, range(p), chunksize=1)
+            for n in sizes:
+                times = []
+                for r in range(1, reps + 1):
+                    t0 = time.perf_counter()
+                    pi = workload.parallel_pi(n, pool, p, seed=1000 + r)
+                    dt = time.perf_counter() - t0
+                    times.append(dt)
+                    rows.append([&quot;pi_parallel&quot;, n, p, r, f&quot;{dt:.6f}&quot;])
+                print(f&quot;[parallel] n={n:&gt;11,}  p={p}  median={statistics.median(times):.4f}s  pi~{pi:.6f}&quot;)
+
+    with RAW_CSV.open(&quot;w&quot;, newline=&quot;&quot;) as fh:
+        w = csv.writer(fh)
+        w.writerow([&quot;workload&quot;, &quot;n&quot;, &quot;p&quot;, &quot;run&quot;, &quot;time_sec&quot;])
+        w.writerows(rows)
+    print(f&quot;\nSaved {len(rows)} measurements -&gt; {RAW_CSV.relative_to(ROOT)}\n&quot;)
+
+
+def main() -&gt; None:
+    ap = argparse.ArgumentParser(description=&quot;PDC Parallel Performance Analyzer&quot;)
+    ap.add_argument(&quot;--sizes&quot;, type=int, nargs=&quot;+&quot;, default=DEFAULT_SIZES)
+    ap.add_argument(&quot;--procs&quot;, type=int, nargs=&quot;+&quot;, default=DEFAULT_PROCS)
+    ap.add_argument(&quot;--reps&quot;, type=int, default=DEFAULT_REPS)
+    ap.add_argument(&quot;--skip-run&quot;, action=&quot;store_true&quot;,
+                    help=&quot;reuse the existing raw_timings.csv; only recompute metrics and plots&quot;)
+    args = ap.parse_args()
+
+    t0 = time.perf_counter()
+    if not args.skip_run:
+        run_experiments(args.sizes, args.procs, args.reps)
+    metrics.main()
+    plot.main()
+    print(f&quot;\nDone in {time.perf_counter() - t0:.1f}s.&quot;)
+
+
+if __name__ == &quot;__main__&quot;:
+    mp.freeze_support()   # needed for multiprocessing on Windows
+    main()
+</pre><h3>Source: src/workload.py</h3><pre class="code">&quot;&quot;&quot;
+Workload - Option 3: Monte-Carlo estimation of pi with n samples.
+
+Draw n random points (x, y) uniformly in the unit square and count the
+points inside the quarter circle x^2 + y^2 &lt;= 1. Then pi ~= 4 * hits / n.
+
+* serial_pi(n)          -&gt; the fastest single-threaded version (T_S).
+                           It is NumPy-vectorised and works in fixed-size
+                           chunks, so memory stays bounded and the arrays
+                           fit in cache, with no per-sample Python overhead.
+* parallel_pi(n, pool)  -&gt; splits n samples across the p worker processes
+                           of a multiprocessing.Pool. Each worker runs the
+                           same chunked kernel on an independent random
+                           stream (SeedSequence.spawn). The partial hit
+                           counts are summed (a reduction) in the parent.
+
+Author: Muhammad Muneeb Ahmad (23F-0663)
+&quot;&quot;&quot;
+from __future__ import annotations
+
+import numpy as np
+
+# 2^20 samples per chunk: two float32 arrays of 4 MB each.
+# Big enough to amortise NumPy call overhead, small enough to stay cache-friendly.
+CHUNK = 1 &lt;&lt; 20
+
+
+def _count_hits(n_samples: int, seed) -&gt; int:
+    &quot;&quot;&quot;Count the samples inside the quarter circle (the compute kernel).
+
+    float32 random numbers are about 2x faster to generate than float64 and
+    are accurate enough for this estimate.
+    &quot;&quot;&quot;
+    rng = np.random.default_rng(seed)
+    hits = 0
+    remaining = n_samples
+    while remaining &gt; 0:
+        m = CHUNK if remaining &gt; CHUNK else remaining
+        x = rng.random(m, dtype=np.float32)
+        y = rng.random(m, dtype=np.float32)
+        # x*x + y*y &lt;= 1, done in place to avoid temporary arrays
+        np.multiply(x, x, out=x)
+        np.multiply(y, y, out=y)
+        np.add(x, y, out=x)
+        hits += int(np.count_nonzero(x &lt;= 1.0))
+        remaining -= m
+    return hits
+
+
+def serial_pi(n: int, seed: int = 12345) -&gt; float:
+    &quot;&quot;&quot;Serial (single-threaded) Monte-Carlo estimate of pi.&quot;&quot;&quot;
+    return 4.0 * _count_hits(n, seed) / n
+
+
+def _worker(args) -&gt; int:
+    &quot;&quot;&quot;Pool task: count hits for one share of the samples.&quot;&quot;&quot;
+    n_share, seed_seq = args
+    return _count_hits(n_share, seed_seq)
+
+
+def split_work(n: int, p: int) -&gt; list[int]:
+    &quot;&quot;&quot;Split n samples into p near-equal shares (they differ by at most 1).&quot;&quot;&quot;
+    base, extra = divmod(n, p)
+    return [base + (1 if i &lt; extra else 0) for i in range(p)]
+
+
+def parallel_pi(n: int, pool, p: int, seed: int = 12345) -&gt; float:
+    &quot;&quot;&quot;Parallel Monte-Carlo estimate of pi on a running Pool of p processes.
+
+    Steps: decompose (split_work), map to workers (pool.map), then reduce
+    (sum). Every worker gets a statistically independent child seed, so the
+    random streams never overlap.
+    &quot;&quot;&quot;
+    shares = split_work(n, p)
+    child_seeds = np.random.SeedSequence(seed).spawn(p)
+    hits = pool.map(_worker, list(zip(shares, child_seeds)), chunksize=1)
+    return 4.0 * sum(hits) / n
+</pre><h3>Source: src/metrics.py</h3><pre class="code">&quot;&quot;&quot;
+Part B - Metrics Engine.
+
+Reads results/raw_timings.csv, takes the MEDIAN of the 5 runs for every
+configuration, and computes these for each (n, p):
+
+    Speedup              S   = T_S / T_P
+    Efficiency           E   = S / p
+    Cost                 C   = p * T_P
+    Total overhead       T_o = p * T_P - T_S
+    Serial fraction (Karp-Flatt / Amdahl)
+                         f   = (1/S - 1/p) / (1 - 1/p)      (undefined for p = 1)
+
+The results go to results/metrics.csv and are printed as a table.
+Bonus: an isoefficiency estimate of the n needed to keep E &gt;= 0.6 as p doubles.
+
+Run on its own:  python src/metrics.py
+
+Author: Muhammad Muneeb Ahmad (23F-0663)
+&quot;&quot;&quot;
+from __future__ import annotations
+
+import csv
+import math
+import statistics
+from collections import defaultdict
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parent.parent
+RAW_CSV = ROOT / &quot;results&quot; / &quot;raw_timings.csv&quot;
+METRICS_CSV = ROOT / &quot;results&quot; / &quot;metrics.csv&quot;
+
+TARGET_E = 0.6
+
+
+# ----------------------------------------------------------------------
+# The five metric functions
+# ----------------------------------------------------------------------
+def speedup(t_s: float, t_p: float) -&gt; float:
+    &quot;&quot;&quot;S = T_S / T_P&quot;&quot;&quot;
+    return t_s / t_p
+
+
+def efficiency(s: float, p: int) -&gt; float:
+    &quot;&quot;&quot;E = S / p&quot;&quot;&quot;
+    return s / p
+
+
+def cost(p: int, t_p: float) -&gt; float:
+    &quot;&quot;&quot;C = p * T_P (processor-time product)&quot;&quot;&quot;
+    return p * t_p
+
+
+def total_overhead(p: int, t_p: float, t_s: float) -&gt; float:
+    &quot;&quot;&quot;T_o = p * T_P - T_S (work done in parallel beyond the serial work)&quot;&quot;&quot;
+    return p * t_p - t_s
+
+
+def serial_fraction(s: float, p: int) -&gt; float:
+    &quot;&quot;&quot;Experimentally determined serial fraction (Karp-Flatt metric):
+       f = (1/S - 1/p) / (1 - 1/p). Undefined (NaN) for p = 1.&quot;&quot;&quot;
+    if p == 1:
+        return float(&quot;nan&quot;)
+    return (1.0 / s - 1.0 / p) / (1.0 - 1.0 / p)
+
+
+# ----------------------------------------------------------------------
+def load_medians(path: Path = RAW_CSV):
+    &quot;&quot;&quot;Return (T_S[n], T_P[(n, p)]) from the median of the runs.&quot;&quot;&quot;
+    serial = defaultdict(list)
+    parallel = defaultdict(list)
+    with path.open(newline=&quot;&quot;) as fh:
+        for row in csv.DictReader(fh):
+            n, p, t = int(row[&quot;n&quot;]), int(row[&quot;p&quot;]), float(row[&quot;time_sec&quot;])
+            if row[&quot;workload&quot;].endswith(&quot;serial&quot;):
+                serial[n].append(t)
+            else:
+                parallel[(n, p)].append(t)
+    t_s = {n: statistics.median(v) for n, v in serial.items()}
+    t_p = {k: statistics.median(v) for k, v in parallel.items()}
+    return t_s, t_p
+
+
+def compute(t_s: dict, t_p: dict) -&gt; list[dict]:
+    rows = []
+    for (n, p) in sorted(t_p):
+        ts, tp = t_s[n], t_p[(n, p)]
+        s = speedup(ts, tp)
+        rows.append({
+            &quot;n&quot;: n, &quot;p&quot;: p,
+            &quot;T_S_sec&quot;: ts, &quot;T_P_sec&quot;: tp,
+            &quot;speedup&quot;: s,
+            &quot;efficiency&quot;: efficiency(s, p),
+            &quot;cost_sec&quot;: cost(p, tp),
+            &quot;overhead_sec&quot;: total_overhead(p, tp, ts),
+            &quot;serial_fraction&quot;: serial_fraction(s, p),
+        })
+    return rows
+
+
+def write_csv(rows: list[dict], path: Path = METRICS_CSV) -&gt; None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with path.open(&quot;w&quot;, newline=&quot;&quot;) as fh:
+        w = csv.DictWriter(fh, fieldnames=list(rows[0].keys()))
+        w.writeheader()
+        for r in rows:
+            w.writerow({k: (f&quot;{v:.6f}&quot; if isinstance(v, float) and not math.isnan(v)
+                            else (&quot;&quot; if isinstance(v, float) else v))
+                        for k, v in r.items()})
+
+
+def format_table(rows: list[dict]) -&gt; str:
+    hdr = [&quot;n&quot;, &quot;p&quot;, &quot;T_S (s)&quot;, &quot;T_P (s)&quot;, &quot;Speedup&quot;, &quot;Effic.&quot;, &quot;Cost (s)&quot;, &quot;T_o (s)&quot;, &quot;Serial f&quot;]
+    lines = []
+    body = []
+    for r in rows:
+        f = r[&quot;serial_fraction&quot;]
+        body.append([
+            f&quot;{r[&#x27;n&#x27;]:.0e}&quot;.replace(&quot;e+0&quot;, &quot;e&quot;), str(r[&quot;p&quot;]),
+            f&quot;{r[&#x27;T_S_sec&#x27;]:.4f}&quot;, f&quot;{r[&#x27;T_P_sec&#x27;]:.4f}&quot;,
+            f&quot;{r[&#x27;speedup&#x27;]:.3f}&quot;, f&quot;{r[&#x27;efficiency&#x27;]:.3f}&quot;,
+            f&quot;{r[&#x27;cost_sec&#x27;]:.4f}&quot;, f&quot;{r[&#x27;overhead_sec&#x27;]:+.4f}&quot;,
+            &quot;   -&quot; if math.isnan(f) else f&quot;{f:.4f}&quot;,
+        ])
+    widths = [max(len(h), *(len(b[i]) for b in body)) for i, h in enumerate(hdr)]
+    sep = &quot;+&quot; + &quot;+&quot;.join(&quot;-&quot; * (w + 2) for w in widths) + &quot;+&quot;
+    lines.append(sep)
+    lines.append(&quot;| &quot; + &quot; | &quot;.join(h.rjust(w) for h, w in zip(hdr, widths)) + &quot; |&quot;)
+    lines.append(sep.replace(&quot;-&quot;, &quot;=&quot;))
+    prev_n = None
+    for r, b in zip(rows, body):
+        if prev_n is not None and r[&quot;n&quot;] != prev_n:
+            lines.append(sep)
+        lines.append(&quot;| &quot; + &quot; | &quot;.join(c.rjust(w) for c, w in zip(b, widths)) + &quot; |&quot;)
+        prev_n = r[&quot;n&quot;]
+    lines.append(sep)
+    return &quot;\n&quot;.join(lines)
+
+
+# ----------------------------------------------------------------------
+# Bonus: isoefficiency estimate
+# ----------------------------------------------------------------------
+def _linfit(xs, ys):
+    &quot;&quot;&quot;Least-squares fit y = a + b*x; returns (a, b).&quot;&quot;&quot;
+    k = len(xs)
+    mx, my = sum(xs) / k, sum(ys) / k
+    sxx = sum((x - mx) ** 2 for x in xs)
+    if sxx == 0:
+        return my, 0.0
+    b = sum((x - mx) * (y - my) for x, y in zip(xs, ys)) / sxx
+    return my - b * mx, b
+
+
+def _n_for_target(points, target):
+    &quot;&quot;&quot;Interpolate E(n) linearly in log10(n) to find the smallest measured-range n
+    with E &gt;= target. points = [(n, E), ...] sorted by n. Returns n or None.&quot;&quot;&quot;
+    if points[0][1] &gt;= target:
+        return points[0][0], &quot;already met at the smallest measured n&quot;
+    for (n1, e1), (n2, e2) in zip(points, points[1:]):
+        if e1 &lt; target &lt;= e2:
+            l1, l2 = math.log10(n1), math.log10(n2)
+            return 10 ** (l1 + (target - e1) * (l2 - l1) / (e2 - e1)), &quot;interpolated&quot;
+    return None, &quot;&quot;
+
+
+def isoefficiency(t_s: dict, t_p: dict, target: float = TARGET_E) -&gt; str:
+    &quot;&quot;&quot;Estimate the problem size n needed to keep E &gt;= target as p doubles.
+
+    Model (least squares over the measured n):
+        T_S(n)    = w * n                  (serial work, linear in n)
+        T_P(n, p) = a_p + b_p * n          (fixed parallel cost + per-sample cost)
+    so  E(n, p) = w*n / (p * (a_p + b_p*n)).
+    * The best efficiency for any n is E_inf(p) = w / (p * b_p). If
+      E_inf &lt; target, no problem size can reach the target at that p: the
+      per-sample cost itself no longer drops as 1/p (hardware-bound).
+    * Otherwise E &gt;= target  &lt;=&gt;  n &gt;= target*p*a_p / (w - target*p*b_p).
+      If a_p &lt;= 0 the fixed cost is lost in the noise, and the measured E
+      curve (interpolated in log n) is used instead.
+    &quot;&quot;&quot;
+    ns = sorted(t_s)
+    _, w = _linfit(ns, [t_s[n] for n in ns])          # seconds per sample (serial)
+    procs = sorted({p for (_, p) in t_p if p &gt; 1})
+    out = [f&quot;Bonus - isoefficiency estimate (problem size n needed to keep E &gt;= {target}):&quot;,
+           f&quot;  model: T_S(n) = {w:.3e}*n s,  T_P(n,p) = a_p + b_p*n,  E_inf(p) = w/(p*b_p)&quot;]
+    prev = None
+    for p in procs:
+        pts = [n for n in ns if (n, p) in t_p]
+        a, b = _linfit(pts, [t_p[(n, p)] for n in pts])
+        e_inf = w / (p * b) if b &gt; 0 else float(&quot;inf&quot;)
+        meas = [(n, t_s[n] / (p * t_p[(n, p)])) for n in pts]
+        if e_inf &lt; target:
+            msg = (f&quot;NOT reachable for any n: E_inf = {e_inf:.2f} &lt; {target} &quot;
+                   f&quot;(p exceeds what the hardware can run in parallel)&quot;)
+            n_min = None
+        else:
+            if a &gt; 0:
+                n_min = target * p * a / (w - target * p * b)
+                how = &quot;model&quot;
+            else:
+                n_min, how = _n_for_target(meas, target)
+                n_min = n_min if n_min is not None else float(&quot;nan&quot;)
+            msg = f&quot;n &gt;= {n_min:.2e} ({how}); E_inf = {e_inf:.2f}&quot;
+        growth = f&quot;   [x{n_min / prev:.1f} vs p={p // 2}]&quot; if (prev and n_min) else &quot;&quot;
+        out.append(f&quot;  p = {p}: a_p = {a:+.4f}s, b_p = {b:.3e}s/sample -&gt; {msg}{growth}&quot;)
+        prev = n_min
+    out.append(&quot;  Theory: for this embarrassingly parallel workload T_o grows ~linearly in p&quot;)
+    out.append(&quot;  (one dispatch + one result per worker), so on hardware with &gt;= p real cores the&quot;)
+    out.append(&quot;  isoefficiency function is W = Theta(p): n must roughly DOUBLE each time p doubles.&quot;)
+    out.append(&quot;  On this 2-core/4-thread CPU, p &gt;= 4 shares 2 physical cores, so b_p stops&quot;)
+    out.append(&quot;  shrinking and E &gt;= 0.6 cannot be held at any n; more cores are needed, not more work.&quot;)
+    return &quot;\n&quot;.join(out)
+
+
+def main() -&gt; list[dict]:
+    t_s, t_p = load_medians()
+    rows = compute(t_s, t_p)
+    write_csv(rows)
+    print(&quot;PERFORMANCE METRICS (median of runs per configuration)&quot;)
+    print(format_table(rows))
+    print(f&quot;Saved -&gt; {METRICS_CSV.relative_to(ROOT)}\n&quot;)
+    print(isoefficiency(t_s, t_p))
+    return rows
+
+
+if __name__ == &quot;__main__&quot;:
+    main()
+</pre><h3>Source: src/plot.py</h3><pre class="code">&quot;&quot;&quot;
+Part C - Automated Visualization.
+
+Reads results/metrics.csv and writes these to figures/:
+    1_time_vs_p.png        execution time vs p, one line per n
+    2_speedup_vs_p.png     speedup vs p, with the ideal linear speedup (dashed)
+    3_efficiency_vs_p.png  efficiency vs p, one line per n
+    4_overhead_vs_p.png    total overhead T_o vs p
+    5_dashboard.png        all four plots in one figure
+
+Run on its own:  python src/plot.py
+
+Author: Muhammad Muneeb Ahmad (23F-0663)
+&quot;&quot;&quot;
+from __future__ import annotations
+
+import csv
+from collections import defaultdict
+from pathlib import Path
+
+import matplotlib
+matplotlib.use(&quot;Agg&quot;)                      # headless backend: write files only
+import matplotlib.pyplot as plt            # noqa: E402
+
+ROOT = Path(__file__).resolve().parent.parent
+METRICS_CSV = ROOT / &quot;results&quot; / &quot;metrics.csv&quot;
+FIG_DIR = ROOT / &quot;figures&quot;
+
+# Categorical colours in a fixed order (checked for colour-blind separation),
+# plus a different marker per series so colour is never the only cue.
+COLORS = [&quot;#257de0&quot;, &quot;#f47230&quot;, &quot;#00b894&quot;, &quot;#f2a600&quot;]
+MARKERS = [&quot;o&quot;, &quot;s&quot;, &quot;^&quot;, &quot;D&quot;]
+INK = &quot;#333333&quot;
+MUTED = &quot;#8a8a8a&quot;
+
+plt.rcParams.update({
+    &quot;figure.dpi&quot;: 110, &quot;savefig.dpi&quot;: 150,
+    &quot;axes.spines.top&quot;: False, &quot;axes.spines.right&quot;: False,
+    &quot;axes.edgecolor&quot;: MUTED, &quot;axes.labelcolor&quot;: INK,
+    &quot;xtick.color&quot;: INK, &quot;ytick.color&quot;: INK,
+    &quot;axes.grid&quot;: True, &quot;grid.color&quot;: &quot;#e6e6e6&quot;, &quot;grid.linewidth&quot;: 0.8,
+    &quot;axes.titleweight&quot;: &quot;bold&quot;, &quot;axes.titlesize&quot;: 12,
+    &quot;legend.frameon&quot;: False, &quot;font.size&quot;: 10,
+})
+
+
+def load():
+    data = defaultdict(lambda: defaultdict(list))   # data[n][metric] -&gt; list over p
+    with METRICS_CSV.open(newline=&quot;&quot;) as fh:
+        for r in csv.DictReader(fh):
+            n = int(r[&quot;n&quot;])
+            d = data[n]
+            d[&quot;p&quot;].append(int(r[&quot;p&quot;]))
+            d[&quot;T_P_sec&quot;].append(float(r[&quot;T_P_sec&quot;]))
+            d[&quot;speedup&quot;].append(float(r[&quot;speedup&quot;]))
+            d[&quot;efficiency&quot;].append(float(r[&quot;efficiency&quot;]))
+            d[&quot;overhead_sec&quot;].append(float(r[&quot;overhead_sec&quot;]))
+            d[&quot;T_S&quot;] = float(r[&quot;T_S_sec&quot;])
+    return dict(sorted(data.items()))
+
+
+def _label(n: int) -&gt; str:
+    return f&quot;n = 10^{len(str(n)) - 1}&quot;
+
+
+def _series(ax, data, key):
+    for i, (n, d) in enumerate(data.items()):
+        ax.plot(d[&quot;p&quot;], d[key], color=COLORS[i], marker=MARKERS[i], markersize=7,
+                linewidth=2, markeredgecolor=&quot;white&quot;, markeredgewidth=1.5, label=_label(n))
+    ps = sorted({p for d in data.values() for p in d[&quot;p&quot;]})
+    ax.set_xscale(&quot;log&quot;, base=2)
+    ax.set_xticks(ps)
+    ax.set_xticklabels([str(p) for p in ps])
+    ax.set_xlim(ps[0] / 1.2, ps[-1] * 1.6)
+    ax.set_xlabel(&quot;Number of processes p (workers)&quot;)
+
+
+def _end_labels(ax, data, key, min_gap_px=13):
+    &quot;&quot;&quot;Direct-label each line at its right end. Labels that would overlap are
+    pushed apart vertically (in screen pixels). Call this after the limits are set.&quot;&quot;&quot;
+    ax.figure.canvas.draw()
+    pts = []
+    for n, d in data.items():
+        x, y = d[&quot;p&quot;][-1], d[key][-1]
+        pts.append([ax.transData.transform((x, y))[1], x, y, _label(n)])
+    pts.sort()
+    for k in range(1, len(pts)):
+        if pts[k][0] - pts[k - 1][0] &lt; min_gap_px:
+            pts[k][0] = pts[k - 1][0] + min_gap_px
+    for ypix, x, y, text in pts:
+        y0 = ax.transData.transform((x, y))[1]
+        ax.annotate(text, (x, y), xytext=(7, ypix - y0), textcoords=&quot;offset points&quot;,
+                    va=&quot;center&quot;, fontsize=8, color=INK)
+
+
+def plot_time(ax, data):
+    _series(ax, data, &quot;T_P_sec&quot;)
+    ax.set_yscale(&quot;log&quot;)
+    ax.set_ylabel(&quot;Parallel execution time T_P (seconds, log scale)&quot;)
+    ax.set_title(&quot;Execution time vs. p&quot;)
+    ax.legend(loc=&quot;center&quot;, bbox_to_anchor=(0.5, 0.66), ncol=3, title=&quot;Problem size&quot;)
+    _end_labels(ax, data, &quot;T_P_sec&quot;)
+
+
+def plot_speedup(ax, data):
+    _series(ax, data, &quot;speedup&quot;)
+    ps = sorted({p for d in data.values() for p in d[&quot;p&quot;]})
+    ax.plot(ps, ps, linestyle=&quot;--&quot;, color=MUTED, linewidth=1.5, label=&quot;Ideal (S = p)&quot;)
+    ax.set_ylabel(&quot;Speedup S = T_S / T_P (unitless)&quot;)
+    ax.set_title(&quot;Speedup vs. p&quot;)
+    ax.set_ylim(0, max(ps) * 1.05)
+    ax.legend(loc=&quot;upper left&quot;, title=&quot;Problem size&quot;)
+    _end_labels(ax, data, &quot;speedup&quot;)
+
+
+def plot_eff(ax, data):
+    _series(ax, data, &quot;efficiency&quot;)
+    ax.axhline(1.0, linestyle=&quot;--&quot;, color=MUTED, linewidth=1.2, label=&quot;Ideal (E = 1)&quot;)
+    ax.axhline(0.6, linestyle=&quot;:&quot;, color=MUTED, linewidth=1.2, label=&quot;E = 0.6 target&quot;)
+    ax.set_ylabel(&quot;Efficiency E = S / p (fraction)&quot;)
+    ax.set_title(&quot;Efficiency vs. p&quot;)
+    ax.set_ylim(0, 1.15)
+    ax.legend(loc=&quot;lower left&quot;, title=&quot;Problem size&quot;)
+    _end_labels(ax, data, &quot;efficiency&quot;)
+
+
+def plot_overhead(ax, data):
+    _series(ax, data, &quot;overhead_sec&quot;)
+    ax.axhline(0, color=MUTED, linewidth=1)
+    ax.set_ylabel(&quot;Total overhead T_o = p*T_P - T_S (seconds)&quot;)
+    ax.set_title(&quot;Total overhead T_o vs. p&quot;)
+    ax.legend(loc=&quot;upper left&quot;, title=&quot;Problem size&quot;)
+    _end_labels(ax, data, &quot;overhead_sec&quot;)
+
+
+PLOTS = [
+    (&quot;1_time_vs_p.png&quot;, plot_time),
+    (&quot;2_speedup_vs_p.png&quot;, plot_speedup),
+    (&quot;3_efficiency_vs_p.png&quot;, plot_eff),
+    (&quot;4_overhead_vs_p.png&quot;, plot_overhead),
+]
+
+
+def main() -&gt; None:
+    FIG_DIR.mkdir(parents=True, exist_ok=True)
+    data = load()
+    for fname, fn in PLOTS:
+        fig, ax = plt.subplots(figsize=(7, 4.6))
+        fn(ax, data)
+        fig.tight_layout()
+        fig.savefig(FIG_DIR / fname)
+        plt.close(fig)
+        print(f&quot;Saved -&gt; figures/{fname}&quot;)
+
+    fig, axes = plt.subplots(2, 2, figsize=(14, 9.5))
+    for ax, (_, fn) in zip(axes.flat, PLOTS):
+        fn(ax, data)
+    fig.suptitle(&quot;Monte-Carlo pi: parallel performance dashboard (Python multiprocessing)&quot;,
+                 fontsize=15, fontweight=&quot;bold&quot;)
+    fig.tight_layout(rect=(0, 0, 1, 0.96))
+    fig.savefig(FIG_DIR / &quot;5_dashboard.png&quot;)
+    plt.close(fig)
+    print(&quot;Saved -&gt; figures/5_dashboard.png&quot;)
+
+
+if __name__ == &quot;__main__&quot;:
+    main()
+</pre>
+</body></html>
