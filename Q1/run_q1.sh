@@ -4,6 +4,7 @@
 set -e
 cd "$(dirname "$0")"
 mkdir -p bin outputs
+rm -f outputs/1B_compare.txt   # recreated at the end (the script appends to it)
 MPIRUN="mpirun --oversubscribe"   # allows -np above the core count (e.g. 6 on a 4-thread laptop)
 
 for f in program1A_chain program1B_v1_blocking program1B_v2_nonblocking program1C_alltoall; do
