@@ -1,0 +1,59 @@
+Workload: Monte-Carlo pi | sizes=[1000000, 10000000, 100000000] | p=[1, 2, 4, 8] | reps=5
+Logical CPUs reported by OS: 4
+
+[serial]   n=  1,000,000  median=0.0099s  pi~3.141776
+[serial]   n= 10,000,000  median=0.1182s  pi~3.142508
+[serial]   n=100,000,000  median=1.2696s  pi~3.141764
+[parallel] n=  1,000,000  p=1  median=0.0111s  pi~3.143244
+[parallel] n= 10,000,000  p=1  median=0.1147s  pi~3.141458
+[parallel] n=100,000,000  p=1  median=1.1907s  pi~3.141807
+[parallel] n=  1,000,000  p=2  median=0.0080s  pi~3.141344
+[parallel] n= 10,000,000  p=2  median=0.0828s  pi~3.141629
+[parallel] n=100,000,000  p=2  median=0.9094s  pi~3.141599
+[parallel] n=  1,000,000  p=4  median=0.0134s  pi~3.139732
+[parallel] n= 10,000,000  p=4  median=0.0815s  pi~3.141878
+[parallel] n=100,000,000  p=4  median=0.7646s  pi~3.141488
+[parallel] n=  1,000,000  p=8  median=0.0167s  pi~3.140688
+[parallel] n= 10,000,000  p=8  median=0.1581s  pi~3.141764
+[parallel] n=100,000,000  p=8  median=0.8665s  pi~3.141699
+
+Saved 75 measurements -> results\raw_timings.csv
+
+PERFORMANCE METRICS (median of runs per configuration)
++-----+---+---------+---------+---------+--------+----------+---------+----------+
+|   n | p | T_S (s) | T_P (s) | Speedup | Effic. | Cost (s) | T_o (s) | Serial f |
++=====+===+=========+=========+=========+========+==========+=========+==========+
+| 1e6 | 1 |  0.0099 |  0.0111 |   0.888 |  0.888 |   0.0111 | +0.0012 |        - |
+| 1e6 | 2 |  0.0099 |  0.0080 |   1.231 |  0.616 |   0.0160 | +0.0062 |   0.6246 |
+| 1e6 | 4 |  0.0099 |  0.0134 |   0.735 |  0.184 |   0.0537 | +0.0438 |   1.4819 |
+| 1e6 | 8 |  0.0099 |  0.0167 |   0.589 |  0.074 |   0.1340 | +0.1241 |   1.7990 |
++-----+---+---------+---------+---------+--------+----------+---------+----------+
+| 1e7 | 1 |  0.1182 |  0.1147 |   1.031 |  1.031 |   0.1147 | -0.0035 |        - |
+| 1e7 | 2 |  0.1182 |  0.0828 |   1.427 |  0.713 |   0.1656 | +0.0475 |   0.4018 |
+| 1e7 | 4 |  0.1182 |  0.0815 |   1.449 |  0.362 |   0.3262 | +0.2080 |   0.5867 |
+| 1e7 | 8 |  0.1182 |  0.1581 |   0.747 |  0.093 |   1.2647 | +1.1465 |   1.3861 |
++-----+---+---------+---------+---------+--------+----------+---------+----------+
+| 1e8 | 1 |  1.2696 |  1.1907 |   1.066 |  1.066 |   1.1907 | -0.0790 |        - |
+| 1e8 | 2 |  1.2696 |  0.9094 |   1.396 |  0.698 |   1.8188 | +0.5492 |   0.4326 |
+| 1e8 | 4 |  1.2696 |  0.7646 |   1.661 |  0.415 |   3.0583 | +1.7887 |   0.4696 |
+| 1e8 | 8 |  1.2696 |  0.8665 |   1.465 |  0.183 |   6.9316 | +5.6620 |   0.6371 |
++-----+---+---------+---------+---------+--------+----------+---------+----------+
+Saved -> results\metrics.csv
+
+Bonus - isoefficiency estimate (problem size n needed to keep E >= 0.6):
+  model: T_S(n) = 1.275e-08*n s,  T_P(n,p) = a_p + b_p*n,  E_inf(p) = w/(p*b_p)
+  p = 2: a_p = -0.0047s, b_p = 9.137e-09s/sample -> n >= 1.00e+06 (already met at the smallest measured n); E_inf = 0.70
+  p = 4: a_p = +0.0057s, b_p = 7.588e-09s/sample -> NOT reachable for any n: E_inf = 0.42 < 0.6 (p exceeds what the hardware can run in parallel)
+  p = 8: a_p = +0.0402s, b_p = 8.294e-09s/sample -> NOT reachable for any n: E_inf = 0.19 < 0.6 (p exceeds what the hardware can run in parallel)
+  Theory: for this embarrassingly parallel workload T_o grows ~linearly in p
+  (one dispatch + one result per worker), so on hardware with >= p real cores the
+  isoefficiency function is W = Theta(p): n must roughly DOUBLE each time p doubles.
+  On this 2-core/4-thread CPU, p >= 4 shares 2 physical cores, so b_p stops
+  shrinking and E >= 0.6 cannot be held at any n; more cores are needed, not more work.
+Saved -> figures/1_time_vs_p.png
+Saved -> figures/2_speedup_vs_p.png
+Saved -> figures/3_efficiency_vs_p.png
+Saved -> figures/4_overhead_vs_p.png
+Saved -> figures/5_dashboard.png
+
+Done in 2.4s.
